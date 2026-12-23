@@ -36,6 +36,16 @@ uv run --project /path/to/firmhand firmhand --provider anthropic --model claude-
 `$FIRMHAND_HOME` when it is set. `sh install.sh`, run from a checkout, installs the `firmhand` command with
 `uv tool`.
 
+## Side questions
+
+In the terminal, `/btw why did we pick that approach?` asks a separate, tool-free question even during a turn.
+From a shell, `firmhand btw --session ID "What is still open?"` reads the saved transcript. Without `--session`
+it uses `$FIRMHAND_SESSION` if set, otherwise the latest session in this directory. `-` reads the question from stdin.
+
+This is a separate billed request to the session's provider and model, not a new turn or a fork. It uses a text
+snapshot (no images or private reasoning; tool results shortened to 2,000 characters). Neither the question nor
+the answer is added to that session's model context, trace or usage counters. Terminal input history still applies.
+
 ## How the tool works
 
 The model calls `mlld(source, description, timeout_s?)`. Firmhand sends `source` to the session's mlld server as a

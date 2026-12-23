@@ -54,6 +54,7 @@ COMMAND_GROUPS = [
         "/diff": "file changes since your last message (/diff all: since the first; /diff PATH: one file)",
         "/undo": "put the files back as they were before your last message",
         "/copy": "copy the model's last reply (/copy 2: the one before it; /copy code: a code block in it)",
+        "/btw": "ask a side question without running tools or changing this conversation",
         "/fork": "copy this conversation into a new session and go on there (also /branch)",
         "/context": "open the model's editable transcript in $EDITOR",
         "/thinking": "show the model's reasoning summaries (full) or leave them out",
@@ -1236,7 +1237,7 @@ class Interactive:
     message for its next step; Esc or Ctrl-C stops the turn; Ctrl-D quits when idle."""
 
     BUSY_OK = {"/help", "/status", "/usage", "/thinking", "/theme", "/skills", "/diff", "/copy", "/quit", "/vim",
-               "/mouse"}
+               "/mouse", "/btw"}
 
     def __init__(self, session_dir: Path, cwd: Path, *, console: Console | None = None,
                  pt_input: Any = None, pt_output: Any = None, first: str | None = None,
@@ -2498,6 +2499,18 @@ class Interactive:
                      "terminal does). /mouse turns it off." if on else
                      "Mouse off: select and copy as the terminal does; PgUp and PgDn scroll. /mouse turns it on.",
                      "dim")
+        elif cmd == "/btw":
+            from firmhand.btw import Aside
+            try:
+                aside = Aside(self.agent.cfg, list(self.agent.items), arg)
+                done, answer = self.wait("Asking a side question", aside.answer)
+                if done:
+                    self.say("btw · " + answer)
+                else:
+                    aside.cancel()
+                    self.say("Side question stopped.", "dim")
+            except ValueError as exc:
+                self.say(str(exc), "warn")
         elif cmd == "/fork":
             self.fork()
         elif cmd == "/status":
