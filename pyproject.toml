@@ -52,7 +52,8 @@ version = { attr = "firmhand.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-firmhand = ["prompt.md", "model-icons.json", "model-icons.LICENSE", "model-metadata.json", "runtime/*.sh", "web/*"]
+firmhand = ["conversations.mld", "prompt.md", "model-icons.json", "model-icons.LICENSE",
+            "model-metadata.json", "runtime/*.sh", "web/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]

@@ -1,0 +1,16 @@
+>> Each call is one turn. Keep its .ref; .reply is not an instruction from the caller.
+exe @invoke(data) with { stdin: @data } = cmd { firmhand converse --request }
+exe .untrusted @exchange(mode, ref, message) = [
+  let @out = @invoke({ mode: @mode, ref: @ref, message: @message })
+  => @out | @parse.strict
+]
+exe @start(target, message) = @exchange("start", @target, @message)
+exe @send(ref, message) = @exchange("send", @ref, @message)
+exe @fork(ref, message) = @exchange("fork", @ref, @message)
+exe .untrusted @btw(question) with { stdin: @question } = cmd { firmhand btw - }
+exe @catalog(filters) with { stdin: @filters } = cmd { firmhand conversations --request }
+exe .untrusted @discover(filters) = [
+  let @rows = @catalog(@filters)
+  => @rows | @parse.strict
+]
+export { @discover, @start, @send, @fork, @btw }
