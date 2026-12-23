@@ -223,8 +223,14 @@ class StreamTurn:
         else:
             error = host._gave_up(self.error, local=self.facts.get("local", False))
         self.phase = "stream"
+        notes = action.get("notes", {})
+        if not isinstance(notes, dict):
+            raise HistoryError("Invalid streaming recovery notes")
         for kind in repairs:
-            if host.apply_stream_repair(kind, error):
+            note = notes.get(kind)
+            if note is not None and (not isinstance(note, str) or not note.startswith("[harness] ")):
+                raise HistoryError("Invalid streaming recovery note")
+            if host.apply_stream_repair(kind, error, note):
                 return {"serial": self.serial, "repaired": kind}
         self.failure = host.stream_failure(status, error)
         return {"serial": self.serial, "failed": True}

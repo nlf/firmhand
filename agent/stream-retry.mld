@@ -1,3 +1,4 @@
+import { @recoveryNotes } from "./transcript.mld"
 import { @delayPlan } from "./retry.mld"
 
 >> Request retries reuse the open authentication batch. A reconnect, refresh or new stream starts a new one.
@@ -81,7 +82,8 @@ exe @recovery(failure, serial) = [
     @failure.context => "context_full"
     * => "error"
   ]
-  => { ...@stop, repairs: @candidates.filter(@item != null), status: @status }
+  let @repairs = @candidates.filter(@item != null)
+  => { ...@stop, repairs: @repairs, notes: @recoveryNotes(@http), status: @status }
 ]
 
 exe @recover(result, exchange) = [

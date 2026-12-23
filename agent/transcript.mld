@@ -88,13 +88,27 @@ exe @advance(items, kept, results, ack, messages) = [
   => [...@context, ...@before, ...@users]
 ]
 
+>> Provider diagnostics can quote the rejected input. Build notices only from known status codes.
+exe @recoveryNotes(http) = [
+  let @validation = @http == 400 || @http == 422
+  let @why = @validation ? `HTTP ${@http}` : "stream validation"
+  let @edit = `[harness] the API rejected your edited transcript (${@why});`
+  let @image = `[harness] the API rejected an attached image (${@why}),`
+  let @removed = "so every image attached so far was removed from your transcript."
+  let @hint = "Inspect such files with a script before viewing them."
+  let @reasoning = "[harness] the API rejected earlier reasoning items (HTTP 400),"
+  => {
+    edit: `${@edit} the last accepted transcript was restored.`,
+    images: @validation ? `${@image} ${@removed} ${@hint}` : null,
+    reasoning: `${@reasoning} so they were removed from your transcript.`
+  }
+]
+
 >> A failed edit must not erase completed calls or the new prompt. The saved fallback includes both.
 exe @recoverInput(items, rollback, reason, marker) = [
   if @reason.edit && @rollback.isArray() [
-    let @why = @reason.http ? `HTTP ${@reason.http}` : "stream validation"
-    let @note = `[harness] the API rejected your edited transcript (${@why});`
-    let @text = `${@note} the last accepted transcript was restored.`
-    => { kind: "transcript_revert", items: [...@rollback, @developer(@text)] }
+    let @notes = @recoveryNotes(@reason.http)
+    => { kind: "transcript_revert", items: [...@rollback, @developer(@notes.edit)] }
   ]
   if !@reason.images [ => null ]
   let @kinds = ["input_image", "image_url", "image"]
@@ -144,4 +158,5 @@ exe @summaries(output) = [
   => @rows.flat().filter(@item.isString() && @item.trim().length > 0)
 ]
 
-export { @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn, @advance, @recoverInput, @portable }
+export { @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn, @advance,
+         @recoveryNotes, @recoverInput, @portable }

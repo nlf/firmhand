@@ -1647,7 +1647,7 @@ class StreamHost(SessionHost):
                     vision=bool(re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)),
                     reasoning=bool(re.search(r"reasoning|encrypted|thinking|signature|thought", exc.body, re.I)))
 
-    def apply_stream_repair(self, kind, exc):
+    def apply_stream_repair(self, kind, exc, note):
         if kind == "pairs":
             return bool(self.repair_tool_pairs())
         if kind == "edit":
@@ -1655,27 +1655,20 @@ class StreamHost(SessionHost):
             if not self.edited_pending or not last_good.is_file():
                 return False
             self.items = json.loads(last_good.read_text(encoding="utf-8"))["items"]
-            reason = f"HTTP {exc.status}" if exc.status in (400, 422) else "stream validation"
-            self.append_note(f"[harness] the API rejected your edited transcript ({reason}); "
-                             f"the last accepted transcript was restored. Error: {exc.body[:1500]}")
             self.journal("transcript_revert", error=exc.body[:1500])
             self.edited_pending = False
         elif kind == "images" and self.provider.strip_images(self.items):
             # A rejected image part poisons every later request, including crash resumes: drop the attachments
             # and keep going rather than losing the run.
             # strip_images already leaves the existing rejection marker in place of each image.
-            if exc.status in (400, 422):
-                self.append_note(f"[harness] the API rejected an attached image (HTTP {exc.status}), "
-                                 "so every image attached so far was removed from your transcript. "
-                                 "Inspect such files with a script before viewing them. Error: " + exc.body[:1000])
             self.journal("image_strip", error=exc.body[:1000])
         elif kind == "reasoning" and self.provider.strip_reasoning(self.items):
             # Encrypted reasoning only verifies for the model that produced it, e.g. after /model.
-            self.append_note("[harness] the API rejected earlier reasoning items (HTTP 400), so "
-                             "they were removed from your transcript. Error: " + exc.body[:1000])
             self.journal("reasoning_strip", error=exc.body[:1000])
         else:
             return False
+        if note:
+            self.append_note(note)
         self.save_transcript()
         self.save_meta()
         return True
@@ -1920,15 +1913,23 @@ class Agent(StreamHost):
             return self.stream_failure("error", exc)
         if facts["overflow"]:
             return self.stream_failure("context_full", exc)
-        if facts["edit"] and self.apply_stream_repair("edit", exc):
+        reason = f"HTTP {exc.status}" if exc.status in (400, 422) else "stream validation"
+        edit_note = (f"[harness] the API rejected your edited transcript ({reason}); "
+                     "the last accepted transcript was restored.")
+        if facts["edit"] and self.apply_stream_repair("edit", exc, edit_note):
             return None
-        if exc.status == 400 and facts["unpaired"] and self.apply_stream_repair("pairs", exc):
+        if exc.status == 400 and facts["unpaired"] and self.apply_stream_repair("pairs", exc, None):
             return None
         image = (exc.status in (400, 422) and (facts["vision"] or facts["image"]) or
                  exc.status == 200 and facts["image"])
-        if image and self.apply_stream_repair("images", exc):
+        image_note = (f"[harness] the API rejected an attached image ({reason}), "
+                      "so every image attached so far was removed from your transcript. "
+                      "Inspect such files with a script before viewing them.")
+        if image and self.apply_stream_repair("images", exc, image_note if exc.status != 200 else None):
             return None
-        if exc.status == 400 and facts["reasoning"] and self.apply_stream_repair("reasoning", exc):
+        reason_note = ("[harness] the API rejected earlier reasoning items (HTTP 400), so "
+                       "they were removed from your transcript.")
+        if exc.status == 400 and facts["reasoning"] and self.apply_stream_repair("reasoning", exc, reason_note):
             return None
         if facts["usage"]:
             return self.stream_failure("stopped_usage_limit", exc)

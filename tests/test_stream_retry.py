@@ -197,7 +197,34 @@ def test_sse_validation_restores_an_edit_without_a_retry(client, monkeypatch):
     first, second = srv.requests
     assert "rejected edit" in str(first["input"]) and "original" in str(second["input"])
     assert "last accepted transcript" in str(second["input"]) and not client.waits
-    assert "xyz" not in str(client.actions)
+    assert "xyz" not in str(client.actions) and "xyz" not in str(second["input"])
+    assert "xyz" not in (client.h / "transcript.json").read_text()
+
+
+@pytest.mark.parametrize("status,kind,note", [
+    (422, "transcript_revert", "last accepted transcript was restored."),
+    (422, "image_strip", "every image attached so far was removed"),
+    (400, "reasoning_strip", "rejected earlier reasoning items"),
+])
+def test_repairs_keep_provider_echoes_in_diagnostics_only(client, status, kind, note):
+    if kind == "transcript_revert":
+        pending_edit(client)
+    elif kind == "image_strip":
+        image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
+        client.items.append({"role": "user", "content": [image]})
+    else:
+        client.items.append({"type": "reasoning", "encrypted_content": "prior"})
+    diagnostic = "messages[1].content: invalid type" if kind == "transcript_revert" else "invalid image or reasoning"
+    body = diagnostic + ": echoed-private-content"
+    client.script = [providers.HTTPStatusError(status, body), "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert len(client.sends) == 2 and body not in str(client.actions)
+    for context in (str(client.sends[1]), (client.h / "transcript.json").read_text(),
+                    (client.state_dir / "transcript.last_good.json").read_text()):
+        assert note in context and f"HTTP {status}" in context
+        assert "echoed-private-content" not in context
+    journal = [json.loads(line) for line in (client.log_dir / "journal.jsonl").read_text().splitlines()]
+    assert [e["error"] for e in journal if e["kind"] == kind] == [body]
 
 
 def test_edit_is_reverted_before_stripping_or_retrying(client):
