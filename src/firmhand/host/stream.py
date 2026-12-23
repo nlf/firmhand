@@ -9,7 +9,7 @@ import shutil
 import ssl
 import time
 
-from firmhand.runtime import agent, auth, compaction, mlldlive, progress, providers
+from firmhand.runtime import agent, auth, mlldlive, progress, providers
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
@@ -120,7 +120,9 @@ class StreamTurn:
         if reply.get("category") == "provider":
             code = reply.get("code")
             error = json.dumps({"error": {"code": code, "message": code or "provider stream failed"}})
-            raise providers.StreamFailure(code, error, reply.get("after", after))
+            failure = providers.StreamFailure(code, error, reply.get("after", after))
+            failure.repair = reply.get("repair")
+            raise failure
         raise agent.ModelError(0, "Provider HTTP transport failed.")
 
     def failed_attempt(self, exc):
@@ -142,11 +144,9 @@ class StreamTurn:
             self.reason = f"HTTP {status}" if http else f"the stream failed ({code})"
             self.detail = agent.error_detail(exc.body)
             facts.update(kind="http" if http else "provider", http=status, after=exc.retry_after,
-                         permanent=code in agent.NON_RETRYABLE_CODES, overflow=compaction.overflow(self.error),
+                         permanent=code in agent.NON_RETRYABLE_CODES,
                          rate=code in ("rate_limit_error", "rate_limit_exceeded"),
                          capacity=code in ("server_overloaded", "policy_capacity_unavailable"),
-                         image=agent.image_input_error(exc.body),
-                         edit=host.edited_pending and self.error.rejects_transcript_edit(),
                          refreshable=self.credentials[1] in ("chatgpt", "google"))
         elif isinstance(exc, auth.AuthError):
             self.reason = f"sign-in refresh: {exc}"
@@ -173,6 +173,13 @@ class StreamTurn:
             else:
                 facts.update(kind="network", local=agent.refused_here(exc, host.cfg.get("api_base")),
                              disconnected=agent.connection_failure(exc))
+        if isinstance(self.error, agent.ModelError):
+            facts.update(host.rejection_facts(self.error))
+            repair = getattr(exc, "repair", None)
+            if isinstance(repair, dict):
+                # Native SSE discards the original error after classifying it in the provider interpreter.
+                facts["edit"] |= host.edited_pending and repair.get("edit") is True
+                facts["image"] |= repair.get("images") is True
         facts["websocket"] = getattr(host, "_last_transport", None) == "websocket" and not host._ws_off
         self.facts = facts
         return {"failure": facts, "serial": self.serial}
@@ -203,17 +210,24 @@ class StreamTurn:
         host._check_cancel()
         return self.attempt(reuse=layer == "request")
 
-    def recover(self):
+    def recover(self, action):
         host = self.host
+        status, repairs = action.get("status"), action.get("repairs")
+        if (status not in ("error", "stopped_usage_limit", "context_full") or not isinstance(repairs, list)
+                or any(kind not in ("edit", "pairs", "images", "reasoning") for kind in repairs)):
+            raise HistoryError("Invalid streaming recovery")
         self.credentials = None
         if isinstance(self.error, agent.ModelError):
             error = self.error
             error.retried_s = host._retry_waited
         else:
             error = host._gave_up(self.error, local=self.facts.get("local", False))
-        self.failure = host.recover_stream(error)
         self.phase = "stream"
-        return dict(failed=bool(self.failure), repaired=not self.failure)
+        for kind in repairs:
+            if host.apply_stream_repair(kind, error):
+                return {"serial": self.serial, "repaired": kind}
+        self.failure = host.stream_failure(status, error)
+        return {"serial": self.serial, "failed": True}
 
     def attempt(self, reuse=False):
         host = self.host
@@ -267,7 +281,7 @@ class StreamTurn:
         if self.phase == "failed" and op in ("retry", "recover"):
             if type(action.get("serial")) not in (int, float) or action["serial"] != self.serial:
                 raise HistoryError("Unexpected streaming attempt")
-            receipt = self.retry(action) if op == "retry" else self.recover()
+            receipt = self.retry(action) if op == "retry" else self.recover(action)
             return dict(receipt, cost=host.meta["cost_usd"])
         if op != self.phase or self.failure:
             raise HistoryError("Unexpected stream operation")

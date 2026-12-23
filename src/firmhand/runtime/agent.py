@@ -1635,33 +1635,32 @@ class StreamHost(SessionHost):
                 self.save_transcript()
         self.observe("model_call", turn=m["turn"])
 
-    def recover_stream(self, exc):
-        m = self.meta
-        # An effort validation error cannot be repaired by rewriting the conversation or dropping thinking.
-        if exc.status == 400 and re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I):
-            return "error", self.failure_text(exc)
-        if _compaction.overflow(exc):
-            window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
-            return "context_full", (f"the context no longer fits the model's window{window} tokens "
-                                    f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
-        last_good = self.state_dir / "transcript.last_good.json"
-        if self.edited_pending and exc.rejects_transcript_edit() and last_good.is_file():
+    def rejection_facts(self, exc):
+        # Provider errors can quote private inputs. The planner receives only fixed diagnostic flags.
+        context = (exc.code == "context_length_exceeded" or re.search(
+            r"context (length|window)|maximum context|prompt is too long|input token count.*exceeds|"
+            r"exceeded the model's context size", exc.body, re.I))
+        return dict(http=exc.status, overflow=_compaction.overflow(exc), context=bool(context),
+                    usage=exc.code == USAGE_LIMIT_CODE, unpaired=bool(UNPAIRED.search(exc.body)),
+                    effort=bool(re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I)),
+                    image=image_input_error(exc.body), edit=self.edited_pending and exc.rejects_transcript_edit(),
+                    vision=bool(re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)),
+                    reasoning=bool(re.search(r"reasoning|encrypted|thinking|signature|thought", exc.body, re.I)))
+
+    def apply_stream_repair(self, kind, exc):
+        if kind == "pairs":
+            return bool(self.repair_tool_pairs())
+        if kind == "edit":
+            last_good = self.state_dir / "transcript.last_good.json"
+            if not self.edited_pending or not last_good.is_file():
+                return False
             self.items = json.loads(last_good.read_text(encoding="utf-8"))["items"]
             reason = f"HTTP {exc.status}" if exc.status in (400, 422) else "stream validation"
             self.append_note(f"[harness] the API rejected your edited transcript ({reason}); "
                              f"the last accepted transcript was restored. Error: {exc.body[:1500]}")
             self.journal("transcript_revert", error=exc.body[:1500])
             self.edited_pending = False
-            self.save_transcript()
-            self.save_meta()
-            return None
-        if exc.status == 400 and UNPAIRED.search(exc.body) and self.repair_tool_pairs():
-            return None
-        image_rejected = ((exc.status in (400, 422)
-                           and (re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)
-                                or image_input_error(exc.body)))
-                          or (exc.status == 200 and image_input_error(exc.body)))
-        if image_rejected and self.provider.strip_images(self.items):
+        elif kind == "images" and self.provider.strip_images(self.items):
             # A rejected image part poisons every later request, including crash resumes: drop the attachments
             # and keep going rather than losing the run.
             # strip_images already leaves the existing rejection marker in place of each image.
@@ -1670,25 +1669,23 @@ class StreamHost(SessionHost):
                                  "so every image attached so far was removed from your transcript. "
                                  "Inspect such files with a script before viewing them. Error: " + exc.body[:1000])
             self.journal("image_strip", error=exc.body[:1000])
-            self.save_transcript()
-            self.save_meta()
-            return None
-        if (exc.status == 400 and re.search(r"reasoning|encrypted|thinking|signature|thought", exc.body, re.I)
-                and self.provider.strip_reasoning(self.items)):
+        elif kind == "reasoning" and self.provider.strip_reasoning(self.items):
             # Encrypted reasoning only verifies for the model that produced it, e.g. after /model.
             self.append_note("[harness] the API rejected earlier reasoning items (HTTP 400), so "
                              "they were removed from your transcript. Error: " + exc.body[:1000])
             self.journal("reasoning_strip", error=exc.body[:1000])
-            self.save_transcript()
-            self.save_meta()
-            return None
-        if exc.code == USAGE_LIMIT_CODE:
+        else:
+            return False
+        self.save_transcript()
+        self.save_meta()
+        return True
+
+    def stream_failure(self, status, exc):
+        m = self.meta
+        if status == "stopped_usage_limit":
             return "stopped_usage_limit", ("Usage limit reached on your ChatGPT plan (or on Firmhand's share "
                                            f"of it). Manage usage: {_auth.USAGE_URL}")
-        if exc.code == "context_length_exceeded" or re.search(
-                r"context (length|window)|maximum context|prompt is too long|input token count.*exceeds|"
-                r"exceeded the model's context size",
-                exc.body, re.I):
+        if status == "context_full":
             window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
             return "context_full", (f"the context no longer fits the model's window{window} tokens "
                                     f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
@@ -1916,6 +1913,26 @@ class Agent(StreamHost):
                 break
             retries += 1
         raise self._gave_up(last)
+
+    def recover_stream(self, exc):
+        facts = self.rejection_facts(exc)
+        if exc.status == 400 and facts["effort"]:
+            return self.stream_failure("error", exc)
+        if facts["overflow"]:
+            return self.stream_failure("context_full", exc)
+        if facts["edit"] and self.apply_stream_repair("edit", exc):
+            return None
+        if exc.status == 400 and facts["unpaired"] and self.apply_stream_repair("pairs", exc):
+            return None
+        image = (exc.status in (400, 422) and (facts["vision"] or facts["image"]) or
+                 exc.status == 200 and facts["image"])
+        if image and self.apply_stream_repair("images", exc):
+            return None
+        if exc.status == 400 and facts["reasoning"] and self.apply_stream_repair("reasoning", exc):
+            return None
+        if facts["usage"]:
+            return self.stream_failure("stopped_usage_limit", exc)
+        return self.stream_failure("context_full" if facts["context"] else "error", exc)
 
     def compaction_event(self, kind: str, **fields: Any) -> None:
         self.journal(kind, **fields)

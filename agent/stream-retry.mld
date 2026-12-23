@@ -63,13 +63,42 @@ exe @streamRetry(cfg, failure, prior) = [
   => { action: @action, state: @next }
 ]
 
+>> A validation error can name several parts. Stop at the first repair that actually changed history.
+exe @recovery(failure, serial) = [
+  let @stop = { op: "recover", serial: @serial, repairs: [], status: "error" }
+  let @http = @failure.http
+  if @http == 400 && @failure.effort [ => @stop ]
+  if @failure.overflow [ => { ...@stop, status: "context_full" } ]
+  let @image = @failure.image || ((@http == 400 || @http == 422) && @failure.vision)
+  let @candidates = [
+    @failure.edit ? "edit" : null,
+    @http == 400 && @failure.unpaired ? "pairs" : null,
+    @image && [200, 400, 422].includes(@http) ? "images" : null,
+    @http == 400 && @failure.reasoning ? "reasoning" : null
+  ]
+  let @status = match [
+    @failure.usage => "stopped_usage_limit"
+    @failure.context => "context_full"
+    * => "error"
+  ]
+  => { ...@stop, repairs: @candidates.filter(@item != null), status: @status }
+]
+
+exe @recover(result, exchange) = [
+  let @action = @recovery(@result.failure, @result.serial)
+  let @ack = @exchange(@action)
+  if @ack.serial != @result.serial => bail "Unexpected streaming recovery acknowledgement"
+  if !@ack.failed && !@action.repairs.includes(@ack.repaired) => bail "Unexpected streaming repair"
+  => @ack
+]
+
 exe @requestStream(cfg, exchange) = [
   let @reply = loop(endless) [
     let @prior = @input ?? { state: {}, action: { op: "stream" } }
     let @result = @exchange(@prior.action)
     if !@result.failure => done @result
     let @plan = @streamRetry(@cfg, @result.failure, @prior.state)
-    if !@plan => done @exchange({ op: "recover", serial: @result.serial })
+    if !@plan => done @recover(@result, @exchange)
     let @next = { op: "retry", serial: @result.serial, ...@plan.action }
     continue { state: @plan.state, action: @next }
   ]

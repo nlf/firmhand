@@ -439,7 +439,10 @@ context construction, retry pacing and route decision. `stream-retry.mld` select
 facts. Each retry or recovery references the failed attempt; it cannot restage a turn or run a tool. Request
 retries reuse credentials, whereas stream retries reset the request count. After request exhaustion, lost
 connections can wait for the network (5, 10, 20, 40, then 60 seconds), subject to the configured wait budget.
-WebSocket streams can fall back once to HTTPS. The client owns credentials, cancellable waits and edit recovery.
+WebSocket streams can fall back once to HTTPS. When retries stop, mlld selects a terminal status and orders
+applicable repairs (restore an edit, pair missing results, strip images or strip reasoning). The host performs
+at most one successful repair in the provider-shaped history. A new turn requires a matching acknowledgement.
+The client owns credentials, cancellable waits and local diagnostics.
 Neither loop requests automatic summaries. A context overflow ends the turn with `context_full` and leaves
 history available for inspection and editing, even when an older session enabled compaction.
 Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.
