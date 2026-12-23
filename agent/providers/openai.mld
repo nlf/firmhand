@@ -96,6 +96,13 @@ exe @responseProgress(frame, previous) = [
   => @progress(@phase, @size, @previous)
 ]
 
+>> A complete envelope can contain an unfinished call, or a complete call can arrive before a cut-off.
+exe @partialCalls(output, completed) = [
+  if !@output.isArray() [ => false ]
+  let @calls = @output.filter(@item.type == "function_call")
+  => @calls.some(!@completed || (@item.status != null && @item.status != "completed"))
+]
+
 exe @finishResponse(done, prior, diagnostic) = [
   if @done.type == "[DONE]" [ => { status: "interrupted" } ]
   if @done.type == "error" [ => @failure(@done, null, null) ]
@@ -104,9 +111,8 @@ exe @finishResponse(done, prior, diagnostic) = [
     => @failure(@done.response, null, null)
   ]
   let @output = @prior.items.length ? @prior.items.sortBy(@item.pos).map(@item.value) : (@done.response.output ?? [])
-  >> The envelope may be complete even though an individual tool call was cut off.
-  let @calls = @output.filter(@item.type == "function_call")
-  if @calls.some(@item.status != null && @item.status != "completed") [ => { status: "interrupted" } ]
+  let @completed = @done.type == "response.completed" && @done.response.status == "completed"
+  if @partialCalls(@output, @completed) [ => { status: "interrupted" } ]
   >> A stream that announced a tool but delivered only reasoning is not a retryable blank answer.
   if @prior.started && @done.type == "response.completed" && !@output.some(@item.type != "reasoning") [
     => { status: "interrupted" }
@@ -147,7 +153,10 @@ exe @readEvents(stream, blocks, diagnostic, live) = [
 
 exe @assemble(body, diagnostic) = [
   if @body.isObject() [
-    if @body.status == "completed" || @body.status == "incomplete" [ => @body ]
+    if @body.status == "completed" || @body.status == "incomplete" [
+      if @partialCalls(@body.output, @body.status == "completed") [ => { status: "interrupted" } ]
+      => @body
+    ]
     => @failure(@body, null, null)
   ]
   if !@body.isString() [ => { status: "interrupted" } ]
@@ -282,5 +291,5 @@ exe @complete(cfg, items) = [
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
-export { @failure, @deployment, @inputText, @messageText, @pick,
+export { @failure, @partialCalls, @deployment, @inputText, @messageText, @pick,
   @complete, @assemble, @readEvents, @body, @digest, @tokenUsage }

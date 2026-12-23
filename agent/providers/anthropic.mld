@@ -122,13 +122,17 @@ exe @outputItem(block) = [
   => { type: "message", role: "assistant", content: @content, "vendor"?: @text ? null : { anthropic: @block } }
 ]
 
+exe @partialUse(content, stop) = [
+  => @stop != "tool_use" && @stop != "refusal" && @content.some(@item.type == "tool_use")
+]
+
 exe @message(data) = [
   if @data.error [ => @failure(@data, null, null) ]
   let @stop = @data.stop_reason
   if !@stop || !@data.content.isArray() [ => { status: "interrupted" } ]
   let @cut = @stop == "max_tokens" || @stop == "model_context_window_exceeded"
   let @refused = @stop == "refusal"
-  if @data.content.some(@item == null || (@cut && @item.type == "tool_use")) [ => { status: "interrupted" } ]
+  if @data.content.some(@item == null) || @partialUse(@data.content, @stop) [ => { status: "interrupted" } ]
   let @u = @data.usage
   let @read = @u.cache_read_input_tokens ?? 0
   let @write = @u.cache_creation_input_tokens ?? 0
@@ -220,9 +224,7 @@ exe @advance(state, frame, live) = [
 
 exe @finishStream(state, diagnostic, live) = [
   if !@state.started || @state.block || !@state.stop [ => { status: "interrupted" } ]
-  if @state.stop != "tool_use" && @state.stop != "refusal" && @state.content.some(@item.type == "tool_use") [
-    => { status: "interrupted" }
-  ]
+  if @partialUse(@state.content, @state.stop) [ => { status: "interrupted" } ]
   let @data = { model: @state.model, content: @state.content, usage: @state.usage,
                 stop_reason: @state.stop, stop_details: @state.details, input_transformations: @state.transformations }
   if @live == "display" [
@@ -259,4 +261,4 @@ exe @assembleAnthropic(body, diagnostic = false) = [
   => @readAnthropic(null, @blocks, @diagnostic, false)
 ]
 
-export { @assembleAnthropic, @anthropicBody, @readAnthropic }
+export { @partialUse, @assembleAnthropic, @anthropicBody, @readAnthropic }

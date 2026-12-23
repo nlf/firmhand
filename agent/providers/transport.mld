@@ -1,8 +1,8 @@
 import { @streamResult } from "./sse.mld"
-import { @anthropicBody, @assembleAnthropic, @readAnthropic } from "./anthropic.mld"
+import { @partialUse, @anthropicBody, @assembleAnthropic, @readAnthropic } from "./anthropic.mld"
 import { @chatBody, @assembleChat, @readChat } from "./chat.mld"
 import { @retryAfter, @transportFailure } from "../retry.mld"
-import { @body, @assemble, @failure, @readEvents } from "./openai.mld"
+import { @partialCalls, @body, @assemble, @failure, @readEvents } from "./openai.mld"
 
 secret @directKey = { from: "env:OPENAI_API_KEY", as: "OPENAI_API_KEY", for: ["api.openai.com"] }
 
@@ -106,20 +106,18 @@ exe @displayPost(request) = [
   let @cut = { reply: { status: "interrupted" } }
   >> Some gateways ignore stream:true. Don't let a partial JSON tool through the non-SSE path either.
   if !@result.isObject() [ => @cut ]
-  if @cfg.provider == "openai-responses" && @result.output.isArray() [
-    let @calls = @result.output.filter(@item.type == "function_call")
-    let @unfinished = @calls.some(@item.status != null && @item.status != "completed")
-    if @unfinished || (@calls.length && @result.status == "incomplete") [ => @cut ]
+  if @cfg.provider == "openai-responses" && @partialCalls(@result.output, @result.status == "completed") [
+    => @cut
   ]
   if @r.reply [ => { reply: @r.reply, after: @after } ]
   if @cfg.provider == "openai-chat" [
     let @choice = @result.choices[0]
-    if @result.output || (@choice.message.tool_calls && @choice.finish_reason == "length") [ => @cut ]
+    let @partial = !@choice.finish_reason || @choice.finish_reason == "length"
+    if @result.output || (@choice.message.tool_calls && @partial) [ => @cut ]
   ]
   if @cfg.provider == "anthropic" [
     if !@result.content.isArray() [ => @cut ]
-    let @tool = @result.content.some(@item.type == "tool_use")
-    if @tool && @result.stop_reason != "tool_use" && @result.stop_reason != "refusal" [ => @cut ]
+    if @partialUse(@result.content, @result.stop_reason) [ => @cut ]
   ]
   => { body: @r.body }
 ]

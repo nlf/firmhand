@@ -299,3 +299,16 @@ def test_native_catalog_alias_window_and_service_precedence(provider_call):
     args["cache"]["efforts"]["openai"][model] = "medium"
     choice = provider_call("resolveModel", module="./settings.mld", input=args)
     assert choice["parameters"] == {"context_window": 4000, "reasoning_effort": "medium"}
+
+
+def test_native_tool_needs_complete_envelope_and_item(provider_call):
+    call = fakes.call("mlld", 1, source="show 1")
+    for status, item_status in [("incomplete", "completed"), ("completed", "in_progress"), ("completed", "incomplete")]:
+        response = {"status": status, "output": [{**call, "status": item_status}]}
+        event = {"type": f"response.{status}", "response": response}
+        for body in (response, f"data: {json.dumps(event)}\n\n"):
+            assert provider_call("assemble", body=body) == {"status": "interrupted"}
+    response = {"status": "completed", "output": [call]}
+    assert provider_call("assemble", body=response) == response
+    event = {"type": "response.incomplete", "response": response}
+    assert provider_call("assemble", body=f"data: {json.dumps(event)}\n\n") == {"status": "interrupted"}

@@ -653,3 +653,16 @@ def test_chat_damaged_or_late_fragment_cannot_complete_call(provider_call):
     for body in (frame + "data: {broken\n\n" + finish, finish + frame):
         reply = provider_call("assembleChat", module="./providers/chat.mld", body=body + "data: [DONE]\n\n")
         assert reply == {"status": "interrupted"}
+
+
+def test_buffered_anthropic_requires_tool_use_stop(provider_call):
+    tool = fake.tool_use("mlld", 1, source="show 1")
+    for stop in ("end_turn", "stop_sequence", "max_tokens", "model_context_window_exceeded", "refusal", "tool_use"):
+        body = {"stop_reason": stop, "content": [tool]}
+        result = provider_call("assembleAnthropic", module="./providers/anthropic.mld", body=body)
+        if stop == "tool_use":
+            assert result["output"][0]["type"] == "function_call"
+        elif stop == "refusal":
+            assert result["refusal"] and not result["output"]
+        else:
+            assert result == {"status": "interrupted"}
