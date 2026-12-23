@@ -262,7 +262,13 @@ class StreamTurn:
         self.items, self.calls, self.text = received
         self.phase = "received"
         calls = [{k: call.get(k) for k in ("name", "call_id", "arguments", "invalid")} for call in self.calls]
-        return dict(calls=calls, incomplete=self.response.get("status") == "incomplete", spoken=bool(self.text.strip()))
+        if host.provider.name == providers.RESPONSES and calls:
+            # Per-item completion is a dispatch fact, not a field in replayable history.
+            items = (it for it in self.response["output"] if it.get("type") == "function_call")
+            for call, item in zip(calls, items, strict=True):
+                call["status"] = item.get("status")
+        return dict(calls=calls, turn=host.meta["turn"], incomplete=self.response.get("status") == "incomplete",
+                    spoken=bool(self.text.strip()))
 
     def apply(self, action):
         host = self.host
@@ -299,7 +305,8 @@ class StreamTurn:
             return dict(self.attempt(), cost=host.meta["cost_usd"])
         elif op == "tool":
             call = self.calls[self.index]
-            if (type(action.get("index")) not in (int, float) or action["index"] != self.index
+            if (type(action.get("turn")) not in (int, float) or action["turn"] != host.meta["turn"]
+                    or type(action.get("index")) not in (int, float) or action["index"] != self.index
                     or action.get("id") != call.get("call_id")
                     or len(action.keys() & {"args", "error"}) != 1):
                 raise HistoryError("Out-of-order streaming dispatch")
@@ -310,8 +317,9 @@ class StreamTurn:
             elif not isinstance(action["error"], str):
                 raise HistoryError("Invalid stream tool rejection")
             host.apply_tool(self.index + 1, call, action.get("args", {}), action.get("error"))
+            slot = dict(turn=host.meta["turn"], index=self.index, id=call.get("call_id"))
             self.index += 1
-            return self.after_result()
+            return {**slot, **self.after_result()}
         elif op == "commit":
             turn, line = host.meta["turn"], action.get("line")
             if (type(action.get("turn")) not in (int, float) or action["turn"] != turn

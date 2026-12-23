@@ -422,7 +422,9 @@ tests the workspace runner can be a fake, but the loop itself needs the real int
 
 With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
 are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.
-The turn loop issues ordered stream, accept, tool and commit operations. The last tool (or accept for a reply
+The turn loop issues ordered stream, accept, tool and commit operations. Incomplete calls get an error result
+without executing their arguments. Tool acknowledgements must match the turn, position and provider call ID
+before another script can start or the checkpoint can be committed. The last tool (or accept for a reply
 without tools) returns status facts after the host checks for transcript edits. The loop formats the status line
 and waits for a matching turn acknowledgement before making another request. `StreamTurn` validates each operation
 against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps

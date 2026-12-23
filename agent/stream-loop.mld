@@ -6,20 +6,27 @@ import { @statusLine, @turnRoute } from "./transcript.mld"
 >> Browser and ACP users can stop mid-token. The provider stream runs separately from this turn planner.
 >> Only dispatch inputs and response facts cross this channel, not credentials or raw events.
 >> The last tool (or accept for a text-only reply) returns post-edit status facts, not the transcript.
-exe @checkpoint(calls, timeout, exchange) = [
+exe @checkpoint(reply, timeout, exchange) = [
+  let @calls = @reply.calls
   let @accepted = @exchange({ op: "accept" })
   if !@accepted.ok => bail "Missing stream acknowledgement"
   let @status = loop(endless) [
     let @index = @input ?? 0
     if !@calls.length => done @accepted.status
     let @call = @calls[@index]
-    let @instruction = @prepareTool(@call, @timeout)
-    let @recorded = @exchange({ op: "tool", index: @index, id: @call.call_id, ...@instruction })
-    if !@recorded.ok => bail "Missing streamed tool result"
+    >> Fallback transports can deliver parseable arguments even after a token limit cut the call short.
+    let @cut = @reply.incomplete || @call.invalid || (@call.status != null && @call.status != "completed")
+    let @reject = { error: "the response was cut off before this call was complete; it was not run" }
+    let @instruction = @cut ? @reject : @prepareTool(@call, @timeout)
+    let @slot = { turn: @reply.turn, index: @index, id: @call.call_id }
+    let @recorded = @exchange({ op: "tool", ...@slot, ...@instruction })
+    if @recorded.ok != true || @recorded.turn != @slot.turn || @recorded.index != @index || @recorded.id != @slot.id [
+      bail "Unexpected streamed tool result"
+    ]
     if @index + 1 == @calls.length => done @recorded.status
     continue @index + 1
   ]
-  if !@status.turn => bail "Missing stream checkpoint facts"
+  if !@status.turn || @status.turn != @reply.turn => bail "Missing stream checkpoint facts"
   let @saved = @exchange({ op: "commit", turn: @status.turn, line: @statusLine(@status) })
   if !@saved.ok || @saved.turn != @status.turn => bail "Unexpected stream checkpoint acknowledgement"
   => @saved
@@ -42,7 +49,7 @@ exe @streamTurn(cfg, exchange) = [
     let @ack = @plan.empty ? @exchange(@action) : null
     if @plan.empty && !@ack.ok => done "failed"
     if @plan.empty [ continue { turns: @turns, cost: @reply.cost, blanks: @plan.blanks } ]
-    let @committed = @checkpoint(@reply.calls, @cfg.timeout, @exchange)
+    let @committed = @checkpoint(@reply, @cfg.timeout, @exchange)
     if @turnRoute(@plan.more, false, false, false) == "stop" => done "replied"
     continue { turns: @turns, cost: @committed.cost, blanks: 0 }
   ]

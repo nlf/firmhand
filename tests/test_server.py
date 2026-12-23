@@ -1611,11 +1611,13 @@ def test_streaming_dispatch_rejects_duplicate_and_fractional_timeout():
     from firmhand.host.connection import Stop
     from firmhand.host.stream import HistoryError, StreamTurn
 
-    host = Mock(cfg={}, meta={"cost_usd": 0})
+    host = Mock(cfg={}, meta={"cost_usd": 0, "turn": 1})
     turn = StreamTurn(host, Mock())
     turn.phase, turn.index = "tool", 0
     turn.calls = [{"name": "mlld", "call_id": name} for name in ("first", "second")]
-    action = {"op": "tool", "index": 0.0, "id": "first", "args": {"source": "show 1"}, "timeout": 2.0}
+    action = {"op": "tool", "turn": 1, "index": 0.0, "id": "first", "args": {"source": "show 1"}, "timeout": 2.0}
+    with pytest.raises(HistoryError, match="Out-of-order"):
+        turn.apply({**action, "turn": 0})
     with pytest.raises(Stop, match="Unexpected workspace timeout"):
         turn.apply({**action, "timeout": 2.5})
     host.apply_tool.assert_not_called()

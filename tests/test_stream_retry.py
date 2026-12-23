@@ -32,6 +32,8 @@ def client(tmp_path, monkeypatch):
             result = result(client)
         if isinstance(result, Exception):
             raise result
+        if isinstance(result, dict):
+            return result
         return {"status": "completed", "output": [say(result)]}
 
     monkeypatch.setattr(stream.StreamTurn, "apply", record)
@@ -289,3 +291,49 @@ def test_mismatched_recovery_acknowledgement_stops_before_retry(client, monkeypa
     with pytest.raises(stream.HistoryError):
         client.run_turn()
     assert len(client.sends) == 1 and not client.waits
+
+
+@pytest.mark.parametrize("fault", ["missing", "index", "id", "turn"])
+def test_tool_receipt_must_match_before_next_dispatch(client, monkeypatch, fault):
+    apply = stream.StreamTurn.apply
+    ran = []
+
+    def corrupt(self, action):
+        receipt = apply(self, action)
+        if action["op"] == "tool" and not action["index"]:
+            return {"ok": True} if fault == "missing" else {**receipt, fault: -1}
+        return receipt
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    client.tool_mlld = lambda args, k: ran.append(k) or "ok"
+    calls = [fakes.call("mlld", i, source="show 1") for i in (1, 2)]
+    client.script = [{"status": "completed", "output": calls}, "unexpected"]
+    with pytest.raises(stream.HistoryError):
+        client.run_turn()
+    assert ran == [1] and len(client.sends) == 1
+    assert not any(a["op"] == "commit" for a, _ in client.actions)
+
+
+@pytest.mark.parametrize("provider", [providers.ANTHROPIC, providers.CHAT, providers.RESPONSES])
+def test_parseable_cut_off_call_is_not_executable(client, monkeypatch, provider):
+    args = {"source": "show 1"}
+    call = fakes.call("mlld", 1, **args)
+    reply = {"status": "incomplete"}
+    if provider == providers.ANTHROPIC:
+        block = {"type": "tool_use", "id": call["call_id"], "name": "mlld", "input": args}
+        reply.update(stop_reason="max_tokens", output=[block])
+    elif provider == providers.CHAT:
+        fn = {"name": "mlld", "arguments": call["arguments"]}
+        reply.update(output={"role": "assistant", "tool_calls": [{"id": call["call_id"], "function": fn}]})
+    else:
+        reply.update(status="completed", output=[{**call, "status": "in_progress"}])
+    send = client.provider.send
+    client.provider = providers.PROVIDERS[provider]()
+    client.cfg.update(provider=provider, max_turns=1)
+    monkeypatch.setattr(client.provider, "send", send)
+    ran = []
+    client.tool_mlld = lambda args, k: ran.append(k) or "unexpected"
+    client.script = [reply]
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert not ran and not client.provider.open_calls(client.items)
+    assert "cut off before this call was complete" in str(client.items)
