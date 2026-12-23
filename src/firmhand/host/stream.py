@@ -160,8 +160,7 @@ class StreamTurn:
                 return {"ok": not error}
             self.start = host.accept_stream(self.response, self.items, self.text, self.progress)
             self.index = 0
-            self.phase = "tool" if self.calls else "commit"
-            return {"ok": True}
+            return self.after_result()
         if op != self.phase or self.failure:
             raise HistoryError("Unexpected stream operation")
         if op == "stream":
@@ -180,17 +179,25 @@ class StreamTurn:
                 raise HistoryError("Invalid stream tool rejection")
             host.apply_tool(self.index + 1, call, action.get("args", {}), action.get("error"))
             self.index += 1
-            if self.index == len(self.calls):
-                self.phase = "commit"
+            return self.after_result()
         elif op == "commit":
-            host.commit_stream(self.start, self.calls, self.status_line)
+            turn, line = host.meta["turn"], action.get("line")
+            if (type(action.get("turn")) not in (int, float) or action["turn"] != turn
+                    or not isinstance(line, str) or not line.startswith(f"[harness] turn {turn} | context ")
+                    or line.splitlines() != [line]):
+                raise HistoryError("Invalid stream checkpoint")
+            host.commit_stream(self.calls, line)
             self.phase = "stream"
-        else:
-            raise HistoryError("Invalid stream receipt")
-        return {"ok": True, "cost": host.meta["cost_usd"]}
+            return {"ok": True, "turn": turn, "cost": host.meta["cost_usd"]}
+        raise HistoryError("Invalid stream receipt")
 
-    def status_line(self):
-        return self.planner.pure("transcript.mld", "statusLine", stats=status_facts(self.host))
+    def after_result(self):
+        if self.index < len(self.calls):
+            self.phase = "tool"
+            return {"ok": True}
+        self.host.prepare_stream_checkpoint(self.start, self.calls)
+        self.phase = "commit"
+        return {"ok": True, "status": status_facts(self.host)}
 
     def run(self):
         host = self.host

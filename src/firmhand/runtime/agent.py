@@ -1895,14 +1895,15 @@ class StreamHost(SessionHost):
         self.items.append(self.provider.tool_result(call.get("call_id"), result))
         self.observe("tool_end", name=name, args=args, result=result, command_failures=self._command_failures)
 
-    def commit_stream(self, response_start, calls, status=None):
+    def prepare_stream_checkpoint(self, response_start, calls):
         m = self.meta
         # The next disposable session imports the new tool output too. Keep this estimate out of billing.
         if calls and self.cfg.get("provider") == _providers.COPILOT:
             self.context_est = m["last_context_tokens"] + _compaction.estimate(self.items[response_start:])
         self.load_transcript_if_edited(when="mid-turn")   # edited through bash during this turn: keep the edit
         self.flush_notes()                                 # so transcript.json is exactly what the next call sends
-        line = status() if status else self.status_line()
+
+    def commit_stream(self, calls, line):
         if self.cfg.get("status_line", True):
             self.append_note(line)
         self.save_transcript()
@@ -2071,7 +2072,8 @@ class Agent(StreamHost):
                 else:
                     result = call.get("invalid") or invalid_arguments(name, args)
                 self.apply_tool(k, call, args, result)
-            self.commit_stream(response_start, calls)
+            self.prepare_stream_checkpoint(response_start, calls)
+            self.commit_stream(calls, self.status_line())
             # A reply cut off by the output limit is not the model's decision to stop: it gets another call.
             if not calls and resp.get("status") != "incomplete":
                 return ("replied" if interactive else "done"), reply
