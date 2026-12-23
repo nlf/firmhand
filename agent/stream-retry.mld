@@ -1,0 +1,79 @@
+import { @delayPlan } from "./retry.mld"
+
+>> Request retries reuse the open authentication batch. A reconnect, refresh or new stream starts a new one.
+exe @streamLayer(cfg, failure, counters) = [
+  let @kind = @failure.kind
+  let @http = @failure.http
+  let @advised = @failure.after != null
+  if @kind == "http" && @http == 401 && @failure.refreshable && !@counters.refreshed [ => "refresh" ]
+  if @failure.permanent || @failure.overflow [ => null ]
+  let @requests = @counters.request.count ?? 0
+  let @available = @requests < @cfg.request_max_retries
+  if @kind == "http" [
+    if @http >= 500 && @available [ => "request" ]
+    if @http == 408 || @http == 409 || (@http == 429 && @failure.rate) [ => "stream" ]
+    if @advised && (@http == 429 || @http >= 500) [ => "stream" ]
+    => null
+  ]
+  if @kind == "network" [
+    if @failure.local && @requests >= 2 [ => null ]
+    if @available [ => "request" ]
+    if @failure.local [ => null ]
+    if @failure.disconnected && @cfg.reconnect [ => "connection" ]
+    => "stream"
+  ]
+  if @kind == "provider" && (@failure.image || @failure.edit || (@failure.capacity && !@advised)) [ => null ]
+  if @kind == "unreadable" && @counters.unreadable [ => null ]
+  => "stream"
+]
+
+exe @streamRetry(cfg, failure, prior) = [
+  let @layer = @streamLayer(@cfg, @failure, @prior)
+  if !@layer [ => null ]
+  let @newBatch = { ...@prior, request: null }
+  if @layer == "refresh" [ => { state: { ...@newBatch, refreshed: true }, action: { layer: "refresh" } } ]
+  let @requestLimit = @failure.local && @cfg.request_max_retries > 2 ? 2 : @cfg.request_max_retries
+  let @limit = match @layer [
+    "connection" => null
+    "request" => @requestLimit
+    * => @cfg.stream_max_retries
+  ]
+  let @exhausted = @layer == "stream" && (@prior.stream.count ?? 0) >= @limit
+  let @fallback = @exhausted && @failure.websocket && @failure.kind != "auth"
+  if @exhausted && !@fallback [ => null ]
+  let @unreadable = @prior.unreadable || @failure.kind == "unreadable"
+  let @batch = @layer == "request" ? @prior : @newBatch
+  let @counters = { ...@batch, unreadable: @unreadable }
+  if @fallback && @failure.after == null [
+    => { state: { ...@counters, stream: null }, action: { layer: "fallback" } }
+  ]
+  >> A WebSocket retry with advice must wait before switching transports, even at the stream limit.
+  let @pauses = [5, 10, 20, 40]
+  let @index = @prior.connection.count ?? 0
+  let @reconnect = @pauses[@index] ?? 60
+  let @after = @layer == "connection" ? @reconnect : @failure.after
+  let @facts = { layer: @layer, after: @after }
+  let @count = @fallback ? @limit + 1 : @limit
+  let @plan = @delayPlan(@facts, @counters, @now.parseTime(), @count, @cfg.retry_budget_s, null)
+  if !@plan [ => null ]
+  let @action = {
+    layer: @layer, attempt: @plan.event.attempt, wait_s: @plan.event.wait_s, max_retries: @limit, fallback: @fallback
+  }
+  let @next = @fallback ? { ...@plan.state, stream: null } : @plan.state
+  => { action: @action, state: @next }
+]
+
+exe @requestStream(cfg, exchange) = [
+  let @reply = loop(endless) [
+    let @prior = @input ?? { state: {}, action: { op: "stream" } }
+    let @result = @exchange(@prior.action)
+    if !@result.failure => done @result
+    let @plan = @streamRetry(@cfg, @result.failure, @prior.state)
+    if !@plan => done @exchange({ op: "recover", serial: @result.serial })
+    let @next = { op: "retry", serial: @result.serial, ...@plan.action }
+    continue { state: @plan.state, action: @next }
+  ]
+  => @reply
+]
+
+export { @requestStream }

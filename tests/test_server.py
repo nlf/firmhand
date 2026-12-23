@@ -518,7 +518,7 @@ def test_a_message_carries_images_and_thinking_comes_back_with_the_history(proje
         start = len(seen)
         with monkeypatch.context() as patch:
             patch.setattr(c.agent.provider, "send", summarize)
-            c.agent.call_model()
+            c.agent._send_once(None, "none")
         # macOS under the three-way shard load can take longer than the default wait to deliver this event.
         wait_until(lambda: any(e["type"] == "block_end" for e in seen[start:]), timeout=60, what="the summary's end")
         fresh = seen[start:]
@@ -1181,15 +1181,15 @@ def test_images_sent_while_working_reach_the_next_call_and_history(project, monk
         sid, seen = project.request("/api/sessions", {})[1]["id"], []
         at = f"/api/sessions/{sid}"
         c = project.hub.controller(sid)
-        original = c.agent.call_model
+        original = c.agent._send_once
 
-        def held_call():
+        def held_call(*args):
             if not entered.is_set():
                 entered.set()
                 assert release.wait(10)
-            return original()
+            return original(*args)
 
-        monkeypatch.setattr(c.agent, "call_model", held_call)
+        monkeypatch.setattr(c.agent, "_send_once", held_call)
         project.events(sid, seen)
         assert project.request(at + "/message", {"text": "start"})[0] == 200
         assert entered.wait(10)
@@ -1254,15 +1254,15 @@ def test_queue_waits_for_the_turn_but_steer_reaches_its_next_step(project, monke
         sid, seen = project.request("/api/sessions", {})[1]["id"], []
         at = f"/api/sessions/{sid}"
         c = project.hub.controller(sid)
-        original = c.agent.call_model
+        original = c.agent._send_once
 
-        def held_call():
+        def held_call(*args):
             if not entered.is_set():
                 entered.set()
                 assert release.wait(10)
-            return original()
+            return original(*args)
 
-        monkeypatch.setattr(c.agent, "call_model", held_call)
+        monkeypatch.setattr(c.agent, "_send_once", held_call)
         project.events(sid, seen)
         assert project.request(at + "/message", {"text": "start"})[0] == 200
         assert entered.wait(10)

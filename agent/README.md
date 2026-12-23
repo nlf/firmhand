@@ -435,7 +435,11 @@ A late refusal cannot retract displayed deltas, but discards the response before
 response cap applies. Older interpreters, WebSocket steering, Vertex, Copilot and non-streaming HTTP requests keep
 their previous transports.
 Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
-context construction and route decision. The streaming clients retain their own provider retries and edit recovery.
+context construction, retry pacing and route decision. `stream-retry.mld` selects retries from sanitized failure
+facts. Each retry or recovery references the failed attempt; it cannot restage a turn or run a tool. Request
+retries reuse credentials, whereas stream retries reset the request count. After request exhaustion, lost
+connections can wait for the network (5, 10, 20, 40, then 60 seconds), subject to the configured wait budget.
+WebSocket streams can fall back once to HTTPS. The client owns credentials, cancellable waits and edit recovery.
 Neither loop requests automatic summaries. A context overflow ends the turn with `context_full` and leaves
 history available for inspection and editing, even when an older session enabled compaction.
 Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.

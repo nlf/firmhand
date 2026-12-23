@@ -34,17 +34,23 @@ exe @transportFailure(error) = [
 exe @retryPlan(cfg, failure, previous, clock) = [
   let @layer = @failure.layer
   if !@layer [ => null ]
+  let @limit = @layer == "request" ? @cfg.request_max_retries : @cfg.stream_max_retries
+  => @delayPlan(@failure, @previous, @clock, @limit, @cfg.retry_budget_s, 3600)
+]
+
+>> A streaming client can wait for connectivity indefinitely unless it configured an explicit budget.
+exe @delayPlan(failure, previous, clock, limit, budget, deadline) = [
+  let @layer = @failure.layer
   let @prior = @previous[@layer]
   let @count = (@prior.count ?? 0) + 1
-  let @limit = @layer == "request" ? @cfg.request_max_retries : @cfg.stream_max_retries
-  if @count > @limit [ => null ]
+  if @limit != null && @count > @limit [ => null ]
   let @base = @prior.delay ?? 0.2
   let @jitter = 0.9 + (@clock.nanos % 1000000) / 5000000
   let @wait = @failure.after ?? (@base * @jitter)
   let @total = (@previous.waited ?? 0) + @wait
   >> Never shorten server advice to squeeze in another try before the host deadline.
-  if @total >= 3600 || (@cfg.retry_budget_s != null && @total > @cfg.retry_budget_s) [ => null ]
-  let @next = { count: @count, delay: @base * 2 }
+  if (@deadline != null && @total >= @deadline) || (@budget != null && @total > @budget) [ => null ]
+  let @next = { count: @count, delay: @count > 32 ? @base : @base * 2 }
   let @counters = { ...@previous, [@layer]: @next, waited: @total }
   let @reason = match @failure.status [
     "network" => "network error"
@@ -57,4 +63,4 @@ exe @retryPlan(cfg, failure, previous, clock) = [
   => { state: @counters, event: @event }
 ]
 
-export { @retryAfter, @transportFailure, @retryPlan }
+export { @retryAfter, @transportFailure, @retryPlan, @delayPlan }

@@ -1,3 +1,4 @@
+import { @requestStream } from "./stream-retry.mld"
 import { @prepareTool } from "./tools.mld"
 import { @completion } from "./response.mld"
 import { @statusLine, @turnRoute } from "./transcript.mld"
@@ -31,7 +32,7 @@ exe @streamTurn(cfg, exchange) = [
     if @cfg.limit && @spent >= @cfg.limit => done "stopped_max_turns"
     if @cfg.budget && @prior.cost >= @cfg.budget => done "stopped_max_cost"
     let @turns = @spent + 1
-    let @reply = @exchange({ op: "stream" })
+    let @reply = @requestStream(@cfg, @exchange)
     if @reply.failed => done "failed"
     if @reply.repaired [
       continue { turns: @turns, cost: @reply.cost, blanks: @prior.blanks }
