@@ -1,11 +1,20 @@
 import { @requestStream } from "./stream-retry.mld"
 import { @prepareTool } from "./tools.mld"
+import { @toolOutcome } from "./results.mld"
 import { @completion } from "./response.mld"
 import { @statusLine, @turnRoute } from "./transcript.mld"
 
 >> Browser and ACP users can stop mid-token. The provider stream runs separately from this turn planner.
->> Only dispatch inputs and response facts cross this channel, not credentials or raw events.
->> The last tool (or accept for a text-only reply) returns post-edit status facts, not the transcript.
+>> Bind both the workspace facts and the acknowledgement of the formatted item to the same call.
+exe @toolExchange(exchange, slot, action) = [
+  let @ack = @exchange({ ...@action, ...@slot })
+  if @ack.ok != true || @ack.turn != @slot.turn || @ack.index != @slot.index || @ack.id != @slot.id [
+    bail "Unexpected streamed tool result"
+  ]
+  => @ack
+]
+
+>> The last result (or accept for a text-only reply) returns post-edit status facts, not the transcript.
 exe @checkpoint(reply, timeout, exchange) = [
   let @calls = @reply.calls
   let @accepted = @exchange({ op: "accept" })
@@ -19,10 +28,10 @@ exe @checkpoint(reply, timeout, exchange) = [
     let @reject = { error: "the response was cut off before this call was complete; it was not run" }
     let @instruction = @cut ? @reject : @prepareTool(@call, @timeout)
     let @slot = { turn: @reply.turn, index: @index, id: @call.call_id }
-    let @recorded = @exchange({ op: "tool", ...@slot, ...@instruction })
-    if @recorded.ok != true || @recorded.turn != @slot.turn || @recorded.index != @index || @recorded.id != @slot.id [
-      bail "Unexpected streamed tool result"
-    ]
+    let @ran = @toolExchange(@exchange, @slot, { op: "tool", ...@instruction })
+    if @ran.facts.call_id != @slot.id || !@ran.facts.withheld.isBoolean() => bail "Missing streamed tool facts"
+    let @plan = @toolOutcome(@slot.id, null, @instruction, @ran.facts)
+    let @recorded = @toolExchange(@exchange, @slot, { op: "result", item: @plan.item })
     if @index + 1 == @calls.length => done @recorded.status
     continue @index + 1
   ]

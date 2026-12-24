@@ -869,7 +869,7 @@ class SessionHost:
 
     def execute_script(self, args: dict[str, Any], k: int, dispatch: Callable,
                        render: Callable | None = None, *, seconds: int | None = None,
-                       blocked: Callable | None = None) -> str:
+                       blocked: Callable | None = None) -> str | dict[str, Any]:
         gate = self.tools_gate
         while gate is not None and not gate.wait(0.2):   # no script before the snapshot it could be undone to
             self._check_cancel()
@@ -1726,7 +1726,7 @@ class StreamHost(SessionHost):
             self.journal("input_transformations", entries=resp["input_transformations"])
         return response_start
 
-    def apply_tool(self, k, call, args, result):
+    def start_tool(self, k, call, args, result, execute):
         self._check_cancel()
         name = call.get("name")
         m = self.meta
@@ -1739,7 +1739,7 @@ class StreamHost(SessionHost):
         if result is None:
             try:
                 if name == TOOL:
-                    result = self.tool_mlld(args, k)
+                    result = execute(args, k)
                 else:
                     result = f"unknown tool {name}"
             except Cancelled:
@@ -1747,6 +1747,10 @@ class StreamHost(SessionHost):
             except Exception as exc:  # noqa: BLE001  -- a tool error is the model's to see, not a crash
                 result = f"{name}: the tool call failed ({exc.__class__.__name__}: {exc})"
                 self.journal("tool_error", tool=name, error=result[:3000])
+        return result
+
+    def finish_tool(self, call, args, result):
+        name = call.get("name")
         self.items.append(self.provider.tool_result(call.get("call_id"), result))
         self.observe("tool_end", name=name, args=args, result=result, command_failures=self._command_failures)
 
@@ -2092,7 +2096,8 @@ class Agent(StreamHost):
                     args, result = {}, f"{name}: arguments are not valid JSON ({exc})"
                 else:
                     result = call.get("invalid") or invalid_arguments(name, args)
-                self.apply_tool(k, call, args, result)
+                result = self.start_tool(k, call, args, result, self.tool_mlld)
+                self.finish_tool(call, args, result)
             self.prepare_stream_checkpoint(response_start, calls)
             self.commit_stream(calls, self.status_line())
             # A reply cut off by the output limit is not the model's decision to stop: it gets another call.

@@ -36,9 +36,6 @@ class StreamingClient(agent.StreamHost):
         with pinned_project(AGENT_DIR), contextlib.closing(History(interpreter(), project())) as planner:
             return StreamTurn(self, planner).run()
 
-    def tool_mlld(self, args, k):
-        return self.execute_script(args, k, self._run_mlld, seconds=self.seconds)
-
 
 class StreamTurn:
     def __init__(self, host, planner):
@@ -270,6 +267,55 @@ class StreamTurn:
         return dict(calls=calls, turn=host.meta["turn"], incomplete=self.response.get("status") == "incomplete",
                     spoken=bool(self.text.strip()))
 
+    def execute_tool(self, args, number):
+        def dispatch(*fields):
+            result = self.host._run_mlld(*fields)
+            self.tool_status = result["status"]
+            self.tool_security = result.get("security") or {}
+            return result
+
+        def blocked(reason):
+            self.tool_status = "blocked"
+            return reason
+
+        def render(*fields):
+            return self.planner.tool_output(self.calls[self.index]["call_id"], *fields)
+
+        return self.host.execute_script(args, number, dispatch, render, seconds=self.seconds, blocked=blocked)
+
+    def tool_exchange(self, action):
+        host = self.host
+        call = self.calls[self.index]
+        key = call.get("call_id")
+        if (type(action.get("turn")) not in (int, float) or action["turn"] != host.meta["turn"]
+                or type(action.get("index")) not in (int, float) or action["index"] != self.index
+                or action.get("id") != key):
+            raise HistoryError("Out-of-order streaming dispatch")
+        slot = dict(turn=host.meta["turn"], index=self.index, id=key)
+        if self.phase == "result":
+            item = action.get("item")
+            if (not isinstance(item, dict) or item.get("type") != "function_call_output"
+                    or item.get("call_id") != key or not isinstance(item.get("output"), str)
+                    or (key in self.planner.withheld and item["output"] != "[withheld: secret]")):
+                raise HistoryError("Invalid streamed tool outcome")
+            host.finish_tool(call, self.tool_args, item["output"])
+            self.index += 1
+            return {**slot, **self.after_result()}
+        if len(action.keys() & {"args", "error"}) != 1:
+            raise HistoryError("Invalid stream tool instruction")
+        if "args" in action:
+            if call.get("name") != agent.TOOL or not isinstance(action["args"], dict):
+                raise HistoryError("Invalid stream tool")
+            self.seconds = tool_timeout(action.get("timeout"))
+        elif not isinstance(action["error"], str):
+            raise HistoryError("Invalid stream tool rejection")
+        self.tool_args = action.get("args", {})
+        self.tool_status, self.tool_security = "error", {}
+        output = host.start_tool(self.index + 1, call, self.tool_args, action.get("error"), self.execute_tool)
+        facts = self.planner.tool_facts(key, self.tool_status, output, self.tool_security)
+        self.phase = "result"
+        return dict(slot, ok=True, facts=facts)
+
     def apply(self, action):
         host = self.host
         host._check_cancel()
@@ -303,23 +349,8 @@ class StreamTurn:
             host._retry_waited = 0.0
             self.refreshed = self.force_refresh = False
             return dict(self.attempt(), cost=host.meta["cost_usd"])
-        elif op == "tool":
-            call = self.calls[self.index]
-            if (type(action.get("turn")) not in (int, float) or action["turn"] != host.meta["turn"]
-                    or type(action.get("index")) not in (int, float) or action["index"] != self.index
-                    or action.get("id") != call.get("call_id")
-                    or len(action.keys() & {"args", "error"}) != 1):
-                raise HistoryError("Out-of-order streaming dispatch")
-            if "args" in action:
-                if call.get("name") != agent.TOOL or not isinstance(action["args"], dict):
-                    raise HistoryError("Invalid stream tool")
-                host.seconds = tool_timeout(action.get("timeout"))
-            elif not isinstance(action["error"], str):
-                raise HistoryError("Invalid stream tool rejection")
-            host.apply_tool(self.index + 1, call, action.get("args", {}), action.get("error"))
-            slot = dict(turn=host.meta["turn"], index=self.index, id=call.get("call_id"))
-            self.index += 1
-            return {**slot, **self.after_result()}
+        elif op in ("tool", "result"):
+            return self.tool_exchange(action)
         elif op == "commit":
             turn, line = host.meta["turn"], action.get("line")
             if (type(action.get("turn")) not in (int, float) or action["turn"] != turn

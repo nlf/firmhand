@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from firmhand import __version__, session
+from firmhand.runtime import mlldlive
 from firmhand.runtime.agent import image_mime
 
 MAX_OUTPUT_LINES = 400
@@ -174,6 +175,8 @@ def command_warning(codes: list[int] | None) -> str:
 def bash_output(entry: dict[str, Any]) -> str:
     """The command's full output from its output file, without the "$ command" line the file starts with."""
     result = entry.get("result") or {}
+    if mlldlive._secret(result.get("security") or {}):
+        return "[withheld: secret]"
     try:
         text = Path(str(result.get("output"))).read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError):

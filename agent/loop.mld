@@ -4,7 +4,7 @@ import { @editTransition } from "./edits.mld"
 import { @repairEdit } from "./session-edits.mld"
 import { @persist, @batchMeta, @beginBatch, @endBatch } from "./session.mld"
 import { @executeCall } from "./direct.mld"
-import { @outcome } from "./results.mld"
+import { @toolOutcome } from "./results.mld"
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
 import { @complete, @digest } from "./providers/openai.mld"
 import { @apiComplete } from "./providers/transport.mld"
@@ -50,8 +50,7 @@ exe @dispatch(turn, calls, timeout, services, direct) = [
       * => @services.workspace(@request)
     ]
     if !@direct && @facts.call_id != @call.call_id => bail "Unexpected workspace result"
-    let @error = @facts.withheld ? null : (@action.error ?? @facts.error)
-    let @plan = @outcome(@call.call_id, @skip, @error, @facts.status, @facts.output, @facts.security, @facts.withheld)
+    let @plan = @toolOutcome(@call.call_id, @skip, @action, @facts)
     >> Persist before checking steering or dispatching another script. A lost acknowledgement is never retried.
     let @slot = { turn: @turn, number: @index + 1 }
     if @direct [ @persist(@direct.save, { records: @plan.records }) ]

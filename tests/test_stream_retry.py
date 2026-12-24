@@ -293,19 +293,20 @@ def test_mismatched_recovery_acknowledgement_stops_before_retry(client, monkeypa
     assert len(client.sends) == 1 and not client.waits
 
 
+@pytest.mark.parametrize("phase", ["tool", "result"])
 @pytest.mark.parametrize("fault", ["missing", "index", "id", "turn"])
-def test_tool_receipt_must_match_before_next_dispatch(client, monkeypatch, fault):
+def test_tool_receipt_must_match_before_next_dispatch(client, monkeypatch, fault, phase):
     apply = stream.StreamTurn.apply
     ran = []
 
     def corrupt(self, action):
         receipt = apply(self, action)
-        if action["op"] == "tool" and not action["index"]:
+        if action["op"] == phase and not action["index"]:
             return {"ok": True} if fault == "missing" else {**receipt, fault: -1}
         return receipt
 
     monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
-    client.tool_mlld = lambda args, k: ran.append(k) or "ok"
+    client.execute_script = lambda args, k, *a, **kw: ran.append(k) or "ok"
     calls = [fakes.call("mlld", i, source="show 1") for i in (1, 2)]
     client.script = [{"status": "completed", "output": calls}, "unexpected"]
     with pytest.raises(stream.HistoryError):
@@ -332,8 +333,84 @@ def test_parseable_cut_off_call_is_not_executable(client, monkeypatch, provider)
     client.cfg.update(provider=provider, max_turns=1)
     monkeypatch.setattr(client.provider, "send", send)
     ran = []
-    client.tool_mlld = lambda args, k: ran.append(k) or "unexpected"
+    client.execute_script = lambda args, k, *a, **kw: ran.append(k) or "unexpected"
     client.script = [reply]
     assert client.run_turn()[0] == "stopped_max_turns"
     assert not ran and not client.provider.open_calls(client.items)
     assert "cut off before this call was complete" in str(client.items)
+
+
+def test_mixed_tool_output_is_withheld_before_formatting_and_on_replay(client, tmp_path, installed_mlld):
+    from firmhand import export
+
+    client.cfg["mlld_bin"] = installed_mlld
+    (tmp_path / "work" / "public.txt").write_text("outside line")
+    (tmp_path / "work" / "marked.txt").write_text("inside line")
+    source = 'show <public.txt>\nconst .secret @marked = <marked.txt>\nshow @marked\nshow "after"'
+    call = fakes.call("mlld", 1, source=source)
+    client.script = [{"status": "completed", "output": [call]}, "done"]
+    try:
+        assert client.run_turn() == ("replied", "done")
+    finally:
+        client.close()
+    marker = "[withheld: secret]"
+    facts, = [r["facts"] for a, r in client.actions if a["op"] == "tool"]
+    assert facts["withheld"] and facts["output"] is None
+    assert "outside line" not in str(client.actions) and "inside line" not in str(client.actions)
+    for items in (client.sends[1], fakes.transcript(client.h)):
+        assert [i["output"] for i in items if i.get("type") == "function_call_output"] == [marker]
+    assert [data["result"] for kind, data in client.events if kind == "tool_end"] == [marker]
+    entry, = [e for e in export.timeline(client.h) if e["kind"] == "mlld"]
+    assert export.bash_output(entry) == marker
+    log = (client.out_dir / "t001_c1.txt").read_text()
+    assert "outside line" in log and "inside line" not in log
+
+
+def test_stream_formatter_clips_public_windows_and_formats_hook_errors(client, monkeypatch):
+    client.cfg.update(tool_output_max_chars=4)
+    client.pre_bash_hook = lambda source: "local rule" if source == "show 2" else None
+
+    def run(live, args, cmd, timeout, write):
+        write("🍎abcdef🍏\n")
+        return dict(status="ok", denials=[], security=dict(untrusted=True, labels=[".example"]))
+
+    monkeypatch.setattr(client, "_run_mlld", run)
+    calls = [fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]
+    client.script = [{"status": "completed", "output": calls}, "done"]
+    try:
+        assert client.run_turn() == ("replied", "done")
+    finally:
+        client.close()
+    first, second = [a["item"]["output"] for a, _ in client.actions if a["op"] == "result"]
+    assert first.startswith("🍎a\n…[5 chars truncated; full output: ") and "]…\n🍏\n[exit 0," in first
+    assert first.endswith("s, untrusted, labels .example]")
+    assert second == "mlld: blocked by hook: local rule"
+    assert "abcdef" not in str(client.actions)
+    assert [i["output"] for i in client.sends[1] if i.get("type") == "function_call_output"] == [first, second]
+
+
+def test_stream_rejects_replaced_withheld_marker_before_next_call(client, monkeypatch):
+    ran = []
+    apply = stream.StreamTurn.apply
+
+    def run(live, args, cmd, timeout, write):
+        ran.append(cmd)
+        return dict(status="ok", denials=[], security={"labels": [".secret:local"]})
+
+    def corrupt(self, action):
+        if action["op"] == "result":
+            assert action["item"]["output"] == "[withheld: secret]"
+            action = {**action, "item": {**action["item"], "output": "unexpected replacement"}}
+        return apply(self, action)
+
+    monkeypatch.setattr(client, "_run_mlld", run)
+    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    calls = [fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]
+    client.script = [{"status": "completed", "output": calls}, "unexpected"]
+    try:
+        with pytest.raises(stream.HistoryError, match="Invalid streamed tool outcome"):
+            client.run_turn()
+    finally:
+        client.close()
+    assert ran == ["show 1"] and len(client.sends) == 1
+    assert not any(kind == "tool_end" for kind, _ in client.events)

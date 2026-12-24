@@ -56,4 +56,9 @@ exe @outcome(id, skip, error, status, output, security, withheld) = [
   => { item: @item, failed: @failed, records: @records, event: @event }
 ]
 
-export { @result, @outcome }
+exe @toolOutcome(id, skip, action, facts) = [
+  let @error = @facts.withheld ? null : (@action.error ?? @facts.error)
+  => @outcome(@id, @skip, @error, @facts.status, @facts.output, @facts.security, @facts.withheld)
+]
+
+export { @result, @outcome, @toolOutcome }

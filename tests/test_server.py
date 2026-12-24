@@ -1417,7 +1417,7 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
         project.events(sid, seen)
         assert project.request(f"/api/sessions/{sid}/message", {"text": "run"})[0] == 200
         wait_until(lambda: any(e["type"] == "idle" for e in seen), what="native stream turn limit")
-        assert actions == ["stream", "accept", "tool", "tool", "commit"]
+        assert actions == ["stream", "accept", "tool", "result", "tool", "result", "commit"]
         assert len(probes) == (0 if legacy else 1)
         (request_id, bindings), = executions
         if bindings is not None:
@@ -1620,14 +1620,19 @@ def test_streaming_dispatch_rejects_duplicate_and_fractional_timeout():
         turn.apply({**action, "turn": 0})
     with pytest.raises(Stop, match="Unexpected workspace timeout"):
         turn.apply({**action, "timeout": 2.5})
-    host.apply_tool.assert_not_called()
+    host.start_tool.assert_not_called()
     turn.apply(action)
-    assert type(host.seconds) is int and host.seconds == 2
-    with pytest.raises(HistoryError, match="Out-of-order"):
+    assert type(turn.seconds) is int and turn.seconds == 2
+    with pytest.raises(HistoryError, match="Unexpected stream operation"):
         turn.apply(action)
+    with pytest.raises(HistoryError, match="Out-of-order"):
+        turn.apply({**action, "op": "result", "index": 1})
+    with pytest.raises(HistoryError, match="Invalid streamed tool outcome"):
+        turn.apply({**action, "op": "result", "item": {}})
+    host.finish_tool.assert_not_called()
     with pytest.raises(HistoryError, match="Unexpected stream operation"):
         turn.apply({"op": "commit"})
-    host.apply_tool.assert_called_once()
+    host.start_tool.assert_called_once()
     host.commit_stream.assert_not_called()
 
 
