@@ -457,3 +457,53 @@ def test_stream_dispatch_stops_at_workspace_boundary(client, monkeypatch, fault)
     assert ran == [1] and len(client.sends) == 1
     saved = ["result"] if fault == "cancel" else []
     assert [a["op"] for a, _ in client.actions] == ["stream", "accept", "tool"] + saved
+
+
+def test_stream_mid_turn_edit_uses_native_merge_and_keeps_tool_result(client, monkeypatch):
+    def legacy(*args):
+        pytest.fail("stream edits must use the shared mlld merger")
+
+    monkeypatch.setattr(agent, "estimate_tokens", legacy)
+    monkeypatch.setattr(agent, "viewed_images", legacy)
+    client.items = [{"role": "user", "content": "old prefix"}]
+    client.save_transcript()
+    edited = [{"role": "user", "content": "short"}]
+
+    def edit(*args, **kwargs):
+        agent.write_json(client.h / "transcript.json", edited)
+        return "finished once"
+
+    client.execute_script = edit
+    call = fakes.call("mlld", 1, source="show 1")
+    client.script = [{"status": "completed", "output": [call], "usage": {"input_tokens": 100}}, "done"]
+    assert client.run_turn() == ("replied", "done")
+    merged = client.sends[1]
+    assert merged[:1] == edited and "old prefix" not in str(merged)
+    assert merged[1]["call_id"] == merged[2]["call_id"] == call["call_id"]
+    assert merged[2]["output"] == "finished once"
+    event, = [data for kind, data in client.events if kind == "transcript_edit"]
+    assert event["when"] == "mid-turn" and 0 < event["tokens_after_est"] < 100
+    assert not fakes.meta(client.h)["transcript_edit_pending"]
+
+
+@pytest.mark.parametrize("provider", [providers.CHAT, providers.ANTHROPIC, providers.RESPONSES])
+def test_stream_between_turn_edit_preserves_provider_shape(client, provider, monkeypatch):
+    client.provider = providers.PROVIDERS[provider]()
+    client.cfg.update(provider=provider)
+    prior = client.provider.user([{"type": "input_text", "text": "original"}])
+    replacement = client.provider.user([{"type": "input_text", "text": "edited"}])
+    client.items = [prior]
+    client.save_transcript()
+    agent.write_json(client.h / "transcript.json", {"items": [replacement]})
+    calls = []
+    pure = stream.History.pure
+
+    def record(self, module, function, **args):
+        calls.append((module, function, args["between"]))
+        return pure(self, module, function, **args)
+
+    monkeypatch.setattr(stream.History, "pure", record)
+    client.add_user_context("follow-up")
+    assert calls == [("edits.mld", "mergeEdit", True)]
+    followup = client.provider.user([{"type": "input_text", "text": "follow-up"}])
+    assert fakes.transcript(client.h) == [replacement, followup]

@@ -32,6 +32,17 @@ class StreamingClient(agent.StreamHost):
         with pinned_project(AGENT_DIR):
             return native_context(interpreter(), cwd, **options)
 
+    def load_transcript_if_edited(self, when="before the call"):
+        def merge(before, items, tail, tokens, when):
+            # The streaming interpreter may be waiting for this very callback. Only start a private
+            # no-effects planner for an actual change, using the same pinned modules as the turn.
+            pin = pinned_project(AGENT_DIR) if project() == AGENT_DIR else contextlib.nullcontext()
+            with pin, contextlib.closing(History(interpreter(), project())) as edits:
+                state = dict(edited=self.edited_pending, pending=False, fallback=self.edited_pending)
+                return edits.merge_edit(before, items, tail, tokens, when, state=state, transfer=False)
+
+        super().load_transcript_if_edited(when, merge=merge)
+
     def run_turn(self, interactive=False):
         with pinned_project(AGENT_DIR), contextlib.closing(History(interpreter(), project())) as planner:
             return StreamTurn(self, planner).run()
