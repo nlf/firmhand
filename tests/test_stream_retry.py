@@ -507,3 +507,50 @@ def test_stream_between_turn_edit_preserves_provider_shape(client, provider, mon
     assert calls == [("edits.mld", "mergeEdit", True)]
     followup = client.provider.user([{"type": "input_text", "text": "follow-up"}])
     assert fakes.transcript(client.h) == [replacement, followup]
+
+
+def test_stream_rejected_mid_turn_edit_retains_completed_batch_after_restart(client, monkeypatch):
+    client.items = [{"role": "user", "content": "accepted prefix"}]
+    client.save_transcript()
+    client.cfg.update(max_turns=1)
+    call = fakes.call("mlld", 1, source="show 1")
+    client.script = [{"status": "completed", "output": [call]}]
+    ran = []
+
+    def edit(*args, **kwargs):
+        ran.append(1)
+        agent.write_json(client.h / "transcript.json", [{"role": "user", "content": "rejected prefix"}])
+        return "completed once"
+
+    client.execute_script = edit
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert fakes.meta(client.h)["transcript_edit_pending"]
+    fresh = stream.StreamingClient(client.h)
+    fresh.log_to_stderr = False
+    assert fresh.start()
+    monkeypatch.setattr(fresh.provider, "send", client.provider.send)
+    fresh.execute_script = edit
+    client.script = [providers.HTTPStatusError(422, "messages[1].content: invalid type"), "ok"]
+    assert fresh.submit("new follow-up") == ("replied", "ok")
+    first, restored = client.sends[1:]
+    assert "rejected prefix" in str(first) and "rejected prefix" not in str(restored)
+    assert restored[0]["content"] == "accepted prefix"
+    assert [i.get("type") for i in restored[1:3]] == ["function_call", "function_call_output"]
+    assert restored[2]["output"] == "completed once" and ran == [1]
+    assert str(restored).count("new follow-up") == 1
+    assert not fakes.meta(client.h)["transcript_edit_pending"]
+
+
+def test_stream_rollback_keeps_first_prefix_and_later_submissions(client):
+    client.items = [{"role": "user", "content": "accepted prefix"}]
+    client.save_transcript()
+    for number in (1, 2):
+        agent.write_json(client.h / "transcript.json", [{"role": "user", "content": f"bad prefix {number}"}])
+        client.add_user_context(f"context {number}")
+    client.queue_message("queued follow-up")
+    client.script = [providers.HTTPStatusError(422, "messages[1].content: invalid type"), "ok"]
+    assert client.submit("new follow-up") == ("replied", "ok")
+    first, restored = client.sends
+    assert "bad prefix 2" in str(first) and "bad prefix" not in str(restored)
+    for text in ("accepted prefix", "context 1", "context 2", "new follow-up", "queued follow-up"):
+        assert str(restored).count(text) == 1

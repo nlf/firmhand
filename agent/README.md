@@ -420,6 +420,11 @@ editable, provider-shaped history and branch/rewind format, not a terminal tape.
 for these clients too. It runs from the pinned agent project, distinct from the workspace script runner. For local
 tests the workspace runner can be a fake, but the loop itself needs the real interpreter.
 
+`edits.mld` merges changes to the working transcript and selects when to capture or retain a rollback buffer.
+The host stores the unedited prefix and completed batch in `.state/transcript.last_good.json`, extending it with
+new submissions until the provider accepts the edit. Rejection after a restart restores those results and messages
+without replaying tools. The rollback buffer is not part of the streaming exchange.
+
 With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
 are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.
 After accepting a response, `stream-loop.mld` uses the same `dispatch.mld` batch loop as terminal and standalone.

@@ -28,9 +28,40 @@ def interpreter():
 
 
 class StreamingClient(agent.StreamHost):
+    rollback = None
+
     def context(self, cwd, **options):
         with pinned_project(AGENT_DIR):
             return native_context(interpreter(), cwd, **options)
+
+    def load_state(self):
+        resumed = super().load_state()
+        self.rollback = None
+        if self.edited_pending:
+            saved = agent.read_json(self.state_dir / "transcript.last_good.json", {})
+            self.rollback = saved.get("items")
+            if self.rollback is not None and not (isinstance(self.rollback, list)
+                                                  and all(isinstance(i, dict) for i in self.rollback)):
+                raise HistoryError("Invalid streaming transcript fallback")
+            self.rollback_at = self.saved_len
+        return resumed
+
+    def save_transcript(self, good=True):
+        super().save_transcript(good)
+        if not self.edited_pending:
+            self.rollback = None
+        elif self.rollback is not None:
+            # Extend only with items appended after the merge, once image paths have been frozen.
+            self.rollback.extend(self.items[self.rollback_at:])
+            self.rollback_at = self.saved_len
+            agent.write_json(self.state_dir / "transcript.last_good.json", {"items": self.rollback})
+            self.save_meta()
+
+    def start_stream(self, progress):
+        super().start_stream(progress)
+        # Queued follow-ups normally stay in memory until the provider accepts the request.
+        if self.edited_pending and self.rollback is not None and len(self.items) > self.rollback_at:
+            self.save_transcript()
 
     def load_transcript_if_edited(self, when="before the call"):
         def merge(before, items, tail, tokens, when):
@@ -38,8 +69,16 @@ class StreamingClient(agent.StreamHost):
             # no-effects planner for an actual change, using the same pinned modules as the turn.
             pin = pinned_project(AGENT_DIR) if project() == AGENT_DIR else contextlib.nullcontext()
             with pin, contextlib.closing(History(interpreter(), project())) as edits:
-                state = dict(edited=self.edited_pending, pending=False, fallback=self.edited_pending)
-                return edits.merge_edit(before, items, tail, tokens, when, state=state, transfer=False)
+                fallback = self.edited_pending and self.rollback is not None
+                state = dict(edited=self.edited_pending, pending=False, fallback=fallback)
+                edited, plan = edits.merge_edit(before, items, tail, tokens, when, state=state, transfer=False)
+                action = plan["edit"]["rollback"]
+                if action == "capture":
+                    self.rollback = edits.redact(self.items)
+                elif action != "keep" or not fallback:
+                    raise HistoryError("Invalid streaming edit fallback")
+                self.rollback_at = len(plan["items"])
+                return edited, plan
 
         super().load_transcript_if_edited(when, merge=merge)
 
