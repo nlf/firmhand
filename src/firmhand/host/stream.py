@@ -32,7 +32,7 @@ class StreamingClient(agent.StreamHost):
         super().__init__(root)
         self.withheld = set()
         self.rollback = None
-        self.offline_edit = False
+        self.offline_notice = None
 
     def context(self, cwd, **options):
         with pinned_project(AGENT_DIR):
@@ -44,9 +44,10 @@ class StreamingClient(agent.StreamHost):
             raise HistoryError("Invalid protected tool IDs")
         self.withheld.update(keys)
         expected = self.meta.get("transcript_sha")
-        self.offline_edit = raw is not None and bool(expected) and agent.sha(raw) != expected
+        self.offline_notice = None
+        changed = raw is not None and bool(expected) and agent.sha(raw) != expected
         self.rollback = None
-        if self.offline_edit or self.edited_pending:
+        if changed or self.edited_pending:
             path = self.state_dir / "transcript.last_good.json"
             saved = agent.read_json(path, {})
             previous = saved.get("items") if isinstance(saved, dict) else None
@@ -56,7 +57,7 @@ class StreamingClient(agent.StreamHost):
                 previous = redact_results(previous, self.withheld)
             if self.edited_pending:
                 self.rollback = previous
-        if self.offline_edit:
+        if changed:
             # Merge the very bytes we checked before startup repairs can promote an edit to last good.
             if previous is None:
                 raise HistoryError("Missing streaming transcript fallback")
@@ -65,16 +66,23 @@ class StreamingClient(agent.StreamHost):
             self.saved_bytes = path.stat().st_size
             self.transcript_sha = expected
             self.load_transcript_if_edited(when="between turns", raw=raw)
+            # A branch may change both item counts before this notice reaches the provider.
+            self.offline_notice = self.notes.pop()
         else:
             super().restore_transcript(raw)
             self.items = redact_results(self.items, self.withheld)
             self.rollback_at = self.saved_len
 
+    def flush_notes(self):
+        if self.offline_notice:
+            self.notes.insert(0, self.offline_notice)
+            self.offline_notice = None
+        super().flush_notes()
+
     def save_transcript(self, good=True):
-        if self.offline_edit:
+        if self.offline_notice:
             # A startup pair repair or context-only save can precede the first submission by another restart.
             self.flush_notes()
-            self.offline_edit = False
         if self.withheld:
             self.meta["stream_withheld"] = sorted(self.withheld)
             self.items = redact_results(self.items, self.withheld)
@@ -102,6 +110,35 @@ class StreamingClient(agent.StreamHost):
         with pin, contextlib.closing(History(interpreter(), project())) as edits:
             edits.withheld = self.withheld
             yield edits
+
+    def context_prefix(self, matches, recorded, occurrence):
+        def rows(items):
+            return dict(length=len(items), matches=matches(items))
+
+        if self.edited_pending and self.rollback is None:
+            raise HistoryError("Missing streaming transcript fallback")
+        fallback = rows(self.rollback) if self.rollback is not None else None
+        with self.edit_planner() as edits:
+            plan = edits.pure("edits.mld", "cutContext", working=rows(self.items), fallback=fallback,
+                              recorded=recorded, occurrence=occurrence, offline=bool(self.offline_notice))
+        if plan is None:
+            return None
+        if not isinstance(plan, dict):
+            raise HistoryError("Invalid streaming context boundary")
+        cut, before, note = plan.get("cut"), plan.get("rollback"), plan.get("notice")
+        if (type(cut) is not int or not 0 <= cut <= len(self.items)
+                or (before is not None and (self.rollback is None or type(before) is not int
+                                            or not 0 <= before <= len(self.rollback)))
+                or (before is None and cut and fallback is not None)
+                or (note is not None and not isinstance(note, str))):
+            raise HistoryError("Invalid streaming context boundary")
+        return self.items[:cut], self.rollback[:before] if before is not None else None, note
+
+    def save_prefix(self, items, rollback, notice):
+        self.items, self.rollback, self.offline_notice = items, rollback, notice
+        self.edited_pending = rollback is not None
+        self.rollback_at = len(items)
+        self.save_transcript()
 
     def repair_tool_pairs(self):
         def pair(items, text):

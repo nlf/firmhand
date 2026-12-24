@@ -707,3 +707,27 @@ def test_stream_context_only_save_is_not_an_offline_edit(client, monkeypatch):
     fresh = resume_stream(client, monkeypatch)
     assert fresh.items == client.items and not fresh.edited_pending
     assert fresh.meta["transcript_edits"] == 0 and not fresh.notes
+
+
+def test_stream_cut_requires_both_boundaries_without_sending_either_context(client, monkeypatch):
+    initial = {"role": "user", "content": "keep private"}
+    removed = {"role": "user", "content": "discard private"}
+    client.items = [initial, removed]
+    client.rollback = [initial]
+    client.edited_pending = True
+    pure = stream.History.pure
+
+    def check(self, module, function, **facts):
+        assert "private" not in str(facts)
+        return pure(self, module, function, **facts)
+
+    monkeypatch.setattr(stream.History, "pure", check)
+    assert client.context_prefix(lambda items: [1] if removed in items else [], 1, 0) is None
+    assert client.items == [initial, removed] and client.rollback == [initial]
+    assert client.context_prefix(lambda items: list(range(len(items))), None, 1) is None
+    # Rewinding to the beginning must never reload the discarded conversation on validation failure.
+    prefix = client.context_prefix(lambda items: [0], 0, 0)
+    assert prefix == ([], None, None)
+    client.save_prefix(*prefix)
+    assert not client.edited_pending and client.rollback is None
+    assert agent.read_json(client.state_dir / "transcript.last_good.json", None) == {"items": []}

@@ -423,7 +423,10 @@ tests the workspace runner can be a fake, but the loop itself needs the real int
 `edits.mld` merges changes to the working transcript and selects when to capture or retain a rollback buffer.
 The host stores the unedited prefix and completed batch in `.state/transcript.last_good.json`, extending it with
 new submissions until the provider accepts the edit. Rejection after a restart restores those results and messages
-without replaying tools. The rollback buffer is not part of the streaming exchange.
+without replaying tools. On restart, a changed working file goes through the same merger as a live edit,
+including for a bare array of items. Branch and rewind locate the selected message in both copies before
+changing either one. Only matching positions and counts go to the cut planner; the rollback buffer is not
+part of the streaming exchange.
 
 With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
 are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.

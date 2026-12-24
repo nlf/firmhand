@@ -1665,3 +1665,51 @@ def test_bad_stream_checkpoint_stops_before_next_request(project, monkeypatch, f
         assert next(e for e in seen if e["type"] == "turn_end")["status"] == "error"
     finally:
         srv.close()
+
+
+@pytest.mark.parametrize("operation", ["rewind", "branch", "whole"])
+def test_rejected_edit_after_rewind_or_branch_respects_selected_reply(project, monkeypatch, operation):
+    from firmhand.host.stream import StreamingClient
+    from firmhand.runtime import agent, providers
+
+    d = session.create(project.hub.cwd, interactive=True)
+    writer = StreamingClient(d)
+    writer.start()
+    first = {"role": "user", "content": "first question"}
+    second = {"role": "user", "content": "later question"}
+    writer.items = [first, say("original answer"), writer.provider.note("status"), second, say("later answer")]
+    writer.journal("user", text="first question")
+    writer.journal("user", text="later question")
+    writer.save_transcript()
+    writer.save_meta()
+    # The accepted copy and the offline edit no longer have the same message offsets.
+    edited = [first, say("edited answer"), second, say("later answer")]
+    agent.write_json(d / "transcript.json", {"items": edited})
+    controller = project.hub.controller(d.name)
+    assert controller.agent.edited_pending
+    if operation == "rewind":
+        controller.rewind(1, "conversation")
+        target = d
+    else:
+        target = controller.branch(1 if operation == "whole" else 0)
+        assert agent.read_json(d / "transcript.json", {})["items"] == edited
+    fresh = StreamingClient(target)
+    fresh.start()
+    sent = []
+
+    def reject_once(host, *args):
+        sent.append(str(host.items))
+        if len(sent) == 1:
+            raise providers.HTTPStatusError(422, "messages[1].content: invalid type")
+        return {"status": "completed", "output": [say("ok")]}
+
+    monkeypatch.setattr(fresh.provider, "send", reject_once)
+    assert fresh.submit("new follow-up") == ("replied", "ok")
+    assert len(sent) == 2 and "edited answer" in sent[0] and "original answer" in sent[1]
+    assert "edited answer" not in sent[1]
+    counts = "5 -> 4" if operation == "whole" else "3 -> 2"
+    assert sent[0].count(f"loaded your edited transcript.json ({counts} items)") == 1
+    for request in sent:
+        assert request.count("new follow-up") == 1
+        assert ("later question" in request) == (operation == "whole")
+        assert ("later answer" in request) == (operation == "whole")

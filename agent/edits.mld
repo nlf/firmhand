@@ -1,3 +1,5 @@
+import { @notice } from "./transcript.mld"
+
 const @imageTypes = ["input_image", "image", "image_url"]
 const @textTypes = [null, "text", "input_text", "output_text"]
 const @imageTokens = 1500
@@ -130,6 +132,29 @@ exe @pairMessages(items, text, anthropic) = [
   => @groups.flat()
 ]
 
+>> A recorded boundary can precede the user's item by one or two harness notices. Edits can shift
+>> it differently in each copy. Only matching positions, never rollback text, enter this planner.
+exe @boundary(rows, recorded, occurrence) = [
+  if @occurrence == null [ => @rows.length ]
+  let @hits = @rows.matches
+  if !@hits.length [ => null ]
+  if @recorded != null && @hits.some(@item >= @recorded && @item <= @recorded + 2) [ => @recorded ]
+  let @last = @hits.length - 1
+  => @hits[@occurrence] ?? @hits[@last]
+]
+
+exe @cutContext(working, fallback, recorded, occurrence, offline) = [
+  let @cut = @boundary(@working, @recorded, @occurrence)
+  if @cut == null [ => null ]
+  if @fallback == null || (@cut == 0 && @occurrence != null) [ => { cut: @cut, rollback: null } ]
+  >> A repeated question removed in only one copy makes the ordinal unsafe to reuse.
+  if @working.matches.length != @fallback.matches.length [ => null ]
+  let @before = @boundary(@fallback, @recorded, @occurrence)
+  if @before == null [ => null ]
+  let @fact = { kind: "edit", before: @before, after: @cut, tail: 0 }
+  => { cut: @cut, rollback: @before, "notice"?: @offline ? @notice(@fact) : null }
+]
+
 >> The live request and the tape can be out of sync. Acceptance confirms an edit, but only a checkpoint
 >> consumes the pending replacement. The host owns the redacted fallback buffer, including an empty one.
 exe @editTransition(event, state, facts) = [
@@ -159,4 +184,4 @@ exe @editTransition(event, state, facts) = [
   bail "Unknown transcript edit transition"
 ]
 
-export { @mergeEdit, @pairCalls, @pairMessages, @editTransition }
+export { @cutContext, @mergeEdit, @pairCalls, @pairMessages, @editTransition }
