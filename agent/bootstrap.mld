@@ -1,4 +1,5 @@
 import { @catalog } from "./catalog.mld"
+import { @chatExtra } from "./providers/chat_options.mld"
 import { @resolveModel } from "./settings.mld"
 import { @submission } from "./recording.mld"
 
@@ -52,6 +53,8 @@ exe @direct(args, workspace, prompts, context) = [
   })
   if @selection.error [ bail @selection.error ]
   let @resolved = { ...@values, ...@selection.parameters }
+  >> Validate before saving a submission. The first resume pass has not recovered the saved model yet.
+  if @provider == "openai-chat" && (!@args.session || @args.model != null) [ @chatExtra(@resolved.request_extra) ]
   let @connection = {
     provider: @provider, base: @base, hostname: @hostname, directKey: @keyed, stream: @resolved.stream,
     send_reasoning: @resolved.send_reasoning,

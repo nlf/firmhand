@@ -55,6 +55,11 @@ class Connection:
         if "request_extra" in plan:
             source = selected if plan["request_extra"] == "selected" else defaults
             plan["request_extra"] = source.get("request_extra")
+        if cfg["provider"] == providers.CHAT and not defer:
+            try:
+                providers.validate_chat_extra(plan.get("request_extra", cfg.get("request_extra")))
+            except providers.RequestConfigError as exc:
+                raise Stop(str(exc)) from None
         cfg.update(plan, model=model)
         return choice["priceKeys"]
 

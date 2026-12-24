@@ -212,14 +212,27 @@ def test_chat_provider(launch, tmp_path, monkeypatch):
         assert api.requests[-1]["messages"][2:5] == messages[2:5]
 
 
+@pytest.mark.parametrize("field", ["model", "messages", "tools"])
+def test_chat_reserved_fields_rejected_before_send(launch, tmp_path, monkeypatch, field):
+    with contextlib.closing(fake.FakeChat([{"content": "unexpected"}])) as api:
+        options = {"local": {"request_extra": {field: "private-value"}}}
+        configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="local", model_options=options)
+        with pytest.raises(run.Stop, match="request_extra") as exc:
+            run.main()
+        assert field in str(exc.value) and "private-value" not in str(exc.value)
+        assert not api.requests
+
+
 def test_chat_gateway_fallback_without_key(launch, tmp_path, monkeypatch):
     with contextlib.closing(fake.FakeChat([("error", 400, {"error": "stream_options"}), {"content": "OK"}])) as api:
         home = tmp_path / ".firmhand"
         home.mkdir()
         cfg = dict(provider=run.providers.CHAT, api_base=api.url, auth="none", model="local", max_output_tokens=100)
+        cfg["request_extra"] = {"temperature": 0.25, "reasoning": {"effort": "high"}}
         (home / "config.json").write_text(json.dumps(cfg))
         assert run.main() == 0
         first, second = api.requests
+        assert all(first[key] == value for key, value in cfg["request_extra"].items())
         assert first.pop("stream_options") and first == second and first["max_tokens"] == 100
         assert all("authorization" not in h for h in api.headers)
 

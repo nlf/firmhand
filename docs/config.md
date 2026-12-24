@@ -97,7 +97,9 @@ parameters for exact model IDs.
 Empty override fields inherit the connection default. An extra-parameters object replaces the connection-level
 object rather than deep-merging it. An empty context window uses the model catalog; an empty output limit uses
 the runtime default. ChatGPT sign-in ignores the output-token request limit. Extra request parameters are Chat
-Completions only, not a generic parameter surface for every protocol.
+Completions only, not a generic parameter surface for every protocol. Firmhand rejects top-level `model`,
+`messages` and `tools` keys in `request_extra`, even when set to `null`. Set `model` on the connection instead;
+Firmhand builds the conversation and tool schema. Other fields such as `temperature` and `reasoning` still work.
 
 Catalog values are suggestions, not a guarantee of your endpoint's allowance. When the same model ID has
 conflicting catalog entries, the snapshot uses the smallest reported limit; adjust it to match your service.
@@ -194,7 +196,7 @@ details. The **Try again** button resends the last user message after rewinding 
 For providers with an effort field, Firmhand sends the selected `reasoning_effort` unchanged. It does not
 upgrade or downgrade levels to fit a model. An unsupported level can return a provider error; choose a supported
 level explicitly. Provider-specific field names still differ. Models with only a thinking on/off switch do not
-have a numeric or named effort control. For Chat Completions, `request_extra` remains an explicit wire override.
+have a numeric or named effort control. For Chat Completions, `request_extra` can override reasoning options.
 
 ### Progress updates
 

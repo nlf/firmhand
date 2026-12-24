@@ -366,6 +366,17 @@ def test_chat_loop_streams_tool_calls_and_keeps_reasoning_out_of_requests(tmp_pa
     assert m["status"] == "done" and m["cached_tokens"] == 1600 and m["reasoning_tokens"] == 10
 
 
+@pytest.mark.parametrize("extra", [{"model": "other"}, {"tools": []}, {"messages": None}, [["model", "other"]]])
+def test_chat_rejects_reserved_fields_without_sending(tmp_path, extra):
+    srv = FakeChat([{"content": "unexpected"}])
+    try:
+        h = chat_session(tmp_path, srv.url, request_extra=extra)
+        assert load_runtime(h).Agent(h).run() == 1
+        assert not srv.requests and "request_extra" in (h / "log/result.md").read_text()
+    finally:
+        srv.close()
+
+
 def test_chat_service_that_ignores_stream_still_works(tmp_path):
     srv = FakeChat([("json", {"content": "json ok"})])
     try:

@@ -70,6 +70,17 @@ def test_direct_provider_selection(launch, agent_mlld, tmp_path, provider, path,
         assert not {"authorization", "x-api-key"}.intersection(api.headers[0])
 
 
+@pytest.mark.parametrize("extra", [{"model": "other"}, {"tools": []}, {"messages": None}, [["model", "other"]]])
+def test_direct_rejects_chat_overrides(launch, agent_mlld, tmp_path, extra):
+    with contextlib.closing(fake.FakeChat([{"content": "unexpected"}])) as api:
+        home = tmp_path / ".firmhand"
+        home.mkdir()
+        cfg = dict(provider="openai-chat", api_base=api.url, auth="none", model="local", request_extra=extra)
+        (home / "direct.json").write_text(json.dumps(cfg))
+        result = invoke(agent_mlld, tmp_path)
+        assert result.returncode != 0 and "request_extra" in result.stderr and not api.requests, result.stderr
+
+
 @pytest.mark.parametrize("budget, expected", [(1, 2), (0, 1)])
 def test_direct_retry_budget(launch, agent_mlld, tmp_path, monkeypatch, budget, expected):
     server, _ = launch

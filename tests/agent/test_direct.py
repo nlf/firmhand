@@ -79,6 +79,29 @@ def test_direct_workspace(standalone):
     assert not (run.AGENT_DIR / "result.txt").exists()
 
 
+def test_direct_chat_config_rejected_before_session_creation(standalone, tmp_path):
+    _, invoke = standalone
+    with contextlib.closing(fake.FakeChat([{"content": "unexpected"}])) as api:
+        invoke(api=api, provider="openai-chat", model="local", reject="request_extra",
+               model_options={"local": {"request_extra": {"tools": []}}})
+    assert not list((tmp_path / ".firmhand/sessions").glob("*/transcript.json"))
+
+
+def test_direct_chat_resume_validates_the_saved_model_before_saving(standalone, tmp_path):
+    _, invoke = standalone
+    with contextlib.closing(fake.FakeChat([])) as api:
+        pin_test_provider(api)
+        cfg = dict(api=api, provider="openai-chat")
+        sid = invoke({"content": "First"}, model="saved", **cfg)["session"]
+        folder = tmp_path / ".firmhand/sessions" / sid
+        before = fakes.transcript(folder), fakes.meta(folder)
+        invalid = {"request_extra": {"model": "elsewhere"}}
+        invoke(resume=sid, model="default", model_options={"saved": invalid}, reject="request_extra", **cfg)
+        assert (fakes.transcript(folder), fakes.meta(folder)) == before
+        invoke({"content": "Second"}, resume=sid, model="default", model_options={"default": invalid}, **cfg)
+        assert [body["model"] for body in api.requests] == ["saved", "saved"]
+
+
 def test_direct_validation_and_clipping(standalone):
     server, invoke = standalone
     invoke([fakes.call("mlld", 1, source='output "bad" to "bad.txt"', timeout_s=0),

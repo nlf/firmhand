@@ -1,3 +1,14 @@
+import { @catalog } from "../catalog.mld"
+
+exe @chatExtra(extra) = [
+  >> The deployment must match the authorized account and the conversation and tools belong to the agent.
+  let @fields = @extra ?? {}
+  if !@fields.isObject() [ bail "request_extra must be a JSON object." ]
+  let @reserved = @catalog.chat_reserved.find(@fields.mx.keys.includes(@item))
+  if @reserved [ bail `Remove '${@reserved}' from request_extra; Firmhand sets this field.` ]
+  => @fields
+]
+
 >> OpenAI-compatible gateways share the messages format, not their thinking controls.
 exe @effort(effort, host, slug) = [
   if !@effort [ => {} ]
@@ -71,4 +82,4 @@ exe @chatOptions(cfg, items) = [
   }
 ]
 
-export { @effort, @chatOptions }
+export { @effort, @chatOptions, @chatExtra }

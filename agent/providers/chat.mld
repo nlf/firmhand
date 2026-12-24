@@ -1,6 +1,6 @@
 import { @display, @event, @readBlock, @progress } from "./sse.mld"
 import { @mlldTool } from "../tools.mld"
-import { @chatOptions } from "./chat_options.mld"
+import { @chatOptions, @chatExtra } from "./chat_options.mld"
 import { @failure, @deployment, @inputText, @messageText, @pick } from "./openai.mld"
 
 exe @part(block) = [
@@ -74,6 +74,7 @@ exe @chatMessages(items, opt) = [
 ]
 
 exe @chatBody(cfg, items) = [
+  let @fields = @chatExtra(@cfg.request_extra)
   let @opt = @chatOptions(@cfg, @items)
   let @history = @chatMessages(@items, @opt)
   let @messages = [{ role: "system", content: @cfg.prompt }, ...@history]
@@ -83,7 +84,6 @@ exe @chatBody(cfg, items) = [
   ]
   let @tool = @pick(@mlldTool(@cfg.user), ["name", "description", "parameters"])
   let @stream = @cfg.stream ?? true
-  let @fields = @cfg.request_extra ?? {}
   let @extra = @cfg.no_options ? @pick(@fields, @fields.mx.keys.filter(@item != "stream_options")) : @fields
   let @include = @stream && !@cfg.no_options ? { stream_options: { include_usage: true } } : {}
   => {

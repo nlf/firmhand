@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from firmhand import __version__, attachments, limits, safepath, session, workbench_state
-from firmhand.runtime import auth
+from firmhand.runtime import auth, providers
 from firmhand.terminals import Terminal
 
 
@@ -318,7 +318,6 @@ def validate_advanced(values: dict) -> None:
             require(isinstance(key_env, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_env),
                     "Choose the environment variable containing the gateway key.")
         elif key == "provider":
-            from firmhand.runtime import providers
             require(value in providers.PROVIDERS, "Unknown provider.")
         elif key == "auth":
             require(value in ("auto", "chatgpt", "api_key", "google", "none"), "Unknown authentication method.")
@@ -341,7 +340,12 @@ def validate_advanced(values: dict) -> None:
                 require(isinstance(model, str) and 0 < len(model) <= 1000 and isinstance(options, dict)
                         and set(options) <= allowed, "Invalid model options.")
                 validate_advanced(options)
-        elif key in ("request_extra", "shell_environment_policy"):
+        elif key == "request_extra":
+            try:
+                providers.validate_chat_extra(value)
+            except providers.RequestConfigError as exc:
+                raise WorkbenchError(str(exc)) from None
+        elif key == "shell_environment_policy":
             require(isinstance(value, dict), f"{key} must be a JSON object.")
         elif key in ("bash_timeout_s", "retry_budget_s"):
             require(type(value) in (int, float) and 1 <= value <= 86400, f"{key} must be 1–86400 seconds.")

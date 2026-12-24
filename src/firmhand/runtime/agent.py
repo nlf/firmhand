@@ -96,7 +96,7 @@ USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 # output. A request with more than LONG_CONTEXT_ABOVE input tokens is billed entirely at its "long" rates.
 # Benchmark runs pin flat gpt-6-astra rates instead (integrations/harbor.py). Prices change: pricing_per_token
 # in a session's config.json overrides this table.
-CATALOG = json.loads((RUNTIME_DIR / "catalog.json").read_text(encoding="utf-8"))
+CATALOG = _providers.CATALOG
 LONG_CONTEXT_ABOVE = CATALOG["long_above"]
 PRICING: dict[str, dict[str, Any]] = CATALOG["pricing"]
 
@@ -176,7 +176,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "shell_environment_policy": "Subprocess env filter: inherit (all|core|none), "
                                     "ignore_default_excludes, exclude, include_only, set",
         "send_reasoning": "openai-chat: auto | true | false: send earlier reasoning back where the model expects it",
-        "request_extra": "openai-chat: extra request fields for the service, e.g. {\"reasoning\": {\"effort\": \"high\"}}",
+        "request_extra": "openai-chat: extra fields like temperature; model, messages and tools are reserved",
         "retry_budget_s": "optional cap on accumulated retry waits per model call, excluding request time; "
                           "null = use retry counts and keep waiting for a lost network",
         "request_max_retries": "HTTP request retries (0-100, default 4)",
@@ -1301,7 +1301,10 @@ class StreamHost(SessionHost):
     def _send_once(self, token: str | None, kind: str) -> dict[str, Any]:
         self._response_started = False
         self._last_transport = "http"
-        return self._receive_once(lambda: self.provider.send(self._summary_request or self, token, kind))
+        try:
+            return self._receive_once(lambda: self.provider.send(self._summary_request or self, token, kind))
+        except _providers.RequestConfigError as exc:
+            raise ModelError(0, str(exc)) from None
 
     def _receive_once(self, receive: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         t1 = now()

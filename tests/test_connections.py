@@ -103,6 +103,8 @@ def test_delete_requires_nondefault_and_keeps_shared_keys_and_sessions(client):
     {"context_window": True}, {"max_output_tokens": 0},
     {"model_options": {"private": {"headers": {"secret": "not-supported"}}}},
     {"model_options": {"private": {"context_window": -1}}},
+    {"provider": "openai-chat", "request_extra": {"model": "unexpected"}},
+    {"provider": "openai-chat", "model_options": {"local": {"request_extra": {"messages": None}}}},
     {"image_max_bytes": 4_000_001},
     {"model_options": {"private": {"image_max_bytes": False}}},
 ])

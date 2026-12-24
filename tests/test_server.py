@@ -1595,6 +1595,23 @@ def test_streaming_clients_never_summarize_history(project, overflow, enabled):
     assert "compaction_usage" not in host.meta
 
 
+def test_stream_chat_rejects_reserved_fields_before_accepting_message(project):
+    srv = FakeChat([{"content": "unexpected"}])
+    try:
+        session.save_setting("provider", "openai-chat")
+        session.save_setting("api_base", srv.url)
+        session.save_setting("request_extra", {"model": "other-account"})
+        session.set_trust(project.hub.cwd, True)
+        sid = project.request("/api/sessions", {})[1]["id"]
+        path = f"/api/sessions/{sid}"
+        before = project.request(path)[1]["history"]
+        status, result = project.request(path + "/message", {"text": "question"})
+        assert status == 409 and "request_extra" in result["error"] and "other-account" not in str(result)
+        assert project.request(path)[1]["history"] == before and not srv.requests
+    finally:
+        srv.close()
+
+
 def test_stream_display_retries_without_unsupported_options_and_accepts_json(project):
     srv = FakeChat([("error", 400, {"error": {"message": "unsupported stream_options"}}),
                     ("json", {"content": "Finished"})])

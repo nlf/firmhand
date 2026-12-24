@@ -22,7 +22,7 @@ from typing import Any, Callable
 from firmhand import attachments, export, hooks, inputs, session, ui
 from firmhand.host.history import HistoryError
 from firmhand.host.stream import StreamingClient
-from firmhand.runtime import auth, imagefiles
+from firmhand.runtime import auth, imagefiles, providers
 from firmhand.runtime.agent import Cancelled, SessionBusy, image_part
 from firmhand.snapshots import SnapshotError, Snapshots
 from firmhand.suggestions import Suggestions
@@ -535,7 +535,7 @@ class Controller:
                 raise ControlError(problem)
             try:
                 self.agent.destination.authorize(self.agent, confirmation)
-            except auth.AuthError as exc:
+            except (auth.AuthError, providers.RequestConfigError) as exc:
                 raise ControlError(str(exc)) from None
             self.invalidate_suggestion()
             self.agent.reset_cancel()

@@ -48,6 +48,7 @@ except ImportError:                    # run as a script (container mode)
     import imagefiles  # noqa: E402
     from calltrace import mark_cache_points  # noqa: E402
 
+CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text(encoding="utf-8"))
 COPILOT = "copilot"
 RESPONSES, ANTHROPIC, CHAT = "openai-responses", "anthropic", "openai-chat"
 
@@ -879,6 +880,20 @@ def _chat_mark_anthropic_cache(messages: list[dict[str, Any]]) -> list[dict[str,
     return out
 
 
+class RequestConfigError(ValueError):
+    """A local option error, never a provider rejection of edited history."""
+
+
+def validate_chat_extra(extra: Any) -> None:
+    if extra is None:
+        return
+    if not isinstance(extra, dict):
+        raise RequestConfigError("request_extra must be a JSON object.")
+    for key in CATALOG["chat_reserved"]:
+        if key in extra:
+            raise RequestConfigError(f"Remove '{key}' from request_extra; Firmhand sets this field.")
+
+
 class Chat:
     """OpenAI-compatible Chat Completions (OpenRouter, Gemini, DeepSeek, Kimi, Qwen, vLLM, Ollama, ...). The transcript
     is the `messages` list without the system message, which comes from prompt.md."""
@@ -1006,6 +1021,8 @@ class Chat:
 
     def body(self, agent: Any) -> dict[str, Any]:
         cfg = agent.cfg
+        extra = cfg.get("request_extra")
+        validate_chat_extra(extra)
         host, raw, slug = _chat_target(cfg.get("api_base"), cfg.get("model"))
         send_reasoning, fill_empty = _chat_sends_reasoning(cfg.get("send_reasoning", "auto"), host, slug, agent.items)
         mistral = host.endswith("mistral.ai") or slug.startswith(_MISTRAL_MODELS)
@@ -1045,7 +1062,7 @@ class Chat:
             key = "max_completion_tokens" if slug.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6")) else "max_tokens"
             body[key] = int(cfg["max_output_tokens"])
         body.update(_chat_effort(cfg.get("reasoning_effort"), host, slug))
-        body.update(cfg.get("request_extra") or {})            # explicit user fields always win
+        body.update(extra or {})
         return body
 
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:

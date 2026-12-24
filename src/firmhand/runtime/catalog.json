@@ -533,6 +533,7 @@
       "google-vertex-anthropic"
     ]
   ],
+  "chat_reserved": ["model", "messages", "tools"],
   "defaults": {
     "model": "gpt-6-astra",
     "api_base": "https://api.openai.com/v1",

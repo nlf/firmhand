@@ -101,6 +101,8 @@ class Destination:
     def authorize(self, host, answer):
         self.prepared = False
         host.sync()
+        if host.provider.name == providers.CHAT:
+            providers.validate_chat_extra(host.cfg.get("request_extra"))
         old = host.meta.get("stream_account")
         kind, subject = identity(host)
         tag = fingerprint(host.cfg, host.meta["session_id"], kind, subject)
