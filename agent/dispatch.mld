@@ -4,9 +4,38 @@ import { @toolOutcome } from "./results.mld"
 import { @prepareTool } from "./tools.mld"
 import { @persist } from "./session.mld"
 import { @callRecord } from "./recording.mld"
+import { @watch, @finished, @eligible } from "./warm.mld"
 
-exe @dispatch(turn, calls, timeout, services, direct) = [
-  let @initial = { items: [], withheld: @direct.withheld ?? [] }
+exe @execute(direct, request, hidden, services) = [
+  if @direct [ => @executeCall(@direct, @request, @hidden) ]
+  => @services.workspace(@request)
+]
+
+exe @work(direct, request, hidden, services) = [
+  let @result = try @execute(@direct, @request, @hidden, @services)
+  @finished(true)
+  => @result
+]
+
+exe @runTool(direct, request, hidden, services, cache) = [
+  if !@request.args || !@eligible(@cache, @request.timeout) [
+    => { facts: @execute(@direct, @request, @hidden, @services), cache: @cache }
+  ]
+  @finished(false)
+  >> The first parallel iteration runs synchronously. Only the workspace lane may dispatch a tool.
+  let @jobs = for parallel(3) @task in ["init", "timer", "tool"] [
+    if @task == "init" [ => true ]
+    if @task == "tool" [ => @work(@direct, @request, @hidden, @services) ]
+    => try @watch(@cache, @request.timeout)
+  ]
+  if !@jobs[2].ok [ bail "Workspace dispatch failed" ]
+  let @result = @jobs[1].value
+  let @disabled = { ...@cache, plan: null }
+  => { facts: @jobs[2].value, cache: @result.cache ?? @disabled, charge: @result.charge }
+]
+
+exe @dispatch(turn, calls, timeout, services, direct, warming = null) = [
+  let @initial = { items: [], cache: @warming, withheld: @direct.withheld ?? [] }
   if !@calls.length [ => @initial ]
   >> Steering can arrive while the model is responding, before the first tool starts.
   let @first = @direct ? { turn: @turn, number: 0 } : @services.workspace({ turn: @turn, number: 0 })
@@ -28,21 +57,23 @@ exe @dispatch(turn, calls, timeout, services, direct) = [
     let @display = @direct ? null : @scriptEvent(@call.call_id, @action.args, false, true)
     let @request = { ...@intent, records: @records, "display"?: @display }
     let @hidden = @previous.withheld.includes(@call.call_id)
-    let @facts = match [
-      @direct => @executeCall(@direct, @request, @hidden)
-      * => @services.workspace(@request)
-    ]
+    let @observed = @runTool(@direct, @request, @hidden, @services, @previous.cache)
+    let @facts = @observed.facts
     if !@direct && (@facts.call_id != @call.call_id || !@facts.withheld.isBoolean()) [
       bail "Unexpected workspace result"
     ]
     let @plan = @toolOutcome(@call.call_id, @skip, @action, @facts)
     >> Persist before checking steering or dispatching another script. A lost acknowledgement is never retried.
-    let @slot = { turn: @turn, number: @index + 1 }
-    if @direct [ @persist(@direct.save, { records: @plan.records }) ]
+    let @slot = { turn: @turn, number: @index + 1, "refresh"?: @observed.charge }
+    if @direct [
+      let @entries = @observed.charge.entries ?? []
+      @persist(@direct.save, { records: @plan.records, journal: @entries.map({ ...@item, turn: @turn }) })
+    ]
     let @next = @direct ? @slot : @services.save_result({ ...@slot, plan: @plan })
     let @protect = @direct && @facts.withheld && !@hidden
     let @ids = @protect ? [...@previous.withheld, @call.call_id] : @previous.withheld
-    continue { receipt: @next, items: [...@previous.items, @plan.item], withheld: @ids }
+    continue { receipt: @next, cache: @observed.cache,
+               items: [...@previous.items, @plan.item], withheld: @ids }
   ]
   => @results
 ]

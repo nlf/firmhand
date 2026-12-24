@@ -38,8 +38,10 @@ exe @settings(options, prices, host) = [
   ]
   let @above = @rates.long_above ? @rates.long_above : @catalog.long_above
   >> Preserve explicit false or null; only an absent flag inherits true.
-  let @flags = { parallel_tool_calls: true, prompt_cache_key: true, ...@options }
+  let @flags = { cache_keepalive_s: @catalog.defaults.cache_keepalive_s,
+                 parallel_tool_calls: true, prompt_cache_key: true, ...@options }
   => {
+    cache_keepalive_s: @flags.cache_keepalive_s, cache_keepalive_max: @options.cache_keepalive_max,
     max_turns: @options.max_turns, max_cost_usd: @options.max_cost_usd,
     ...@host.connection, effort: @options.reasoning_effort,
     model: @options.model, accounts: @options.accounts,

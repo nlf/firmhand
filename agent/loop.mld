@@ -1,3 +1,4 @@
+import { @warming, @settled } from "./warm.mld"
 import { @turnLimit } from "./usage.mld"
 import { @dispatch } from "./dispatch.mld"
 import { @images } from "./images.mld"
@@ -71,7 +72,7 @@ exe @renew(prior) = [
   => { status: "refresh", checkpoint: @saved }
 ]
 
-exe @directStep(harness, start, prior, batch, response, items, turn, spent) = [
+exe @directStep(harness, start, prior, batch, response, items, turn, spent, cache) = [
   let @answers = @prior.answers ?? []
   let @final = @batch.disposition == "final"
   let @accepted = @final ? [...@answers, @batch.entry.text] : @answers
@@ -83,12 +84,15 @@ exe @directStep(harness, start, prior, batch, response, items, turn, spent) = [
   if @durable && @batch.pending [ @beginBatch(@start, @batch, @items, @meta, @prior.pending) ]
   let @hidden = @prior.withheld
   let @direct = { harness: @harness, save: @start.save, withheld: @hidden, limit: @start.options.tool_output_max_chars }
-  let @tools = @running ? @dispatch(@turn, @response.calls, @start.options.bash_timeout_s, null, @direct) : null
+  let @timeout = @start.options.bash_timeout_s
+  let @tools = @running ? @dispatch(@turn, @response.calls, @timeout, null, @direct, @cache) : null
+  let @paid = @settled(@batch, @tools.cache)
+  let @updated = @durable ? @batchMeta(@prior, @paid) : null
   let @results = @tools.items ?? []
   let @follow = @final ? [@next] : []
   let @protected = @tools.withheld ?? @hidden
   let @history = match [
-    @durable => @endBatch(@start, @batch, @items, @results, @meta, @prior, @protected, @final ? @next : null)
+    @durable => @endBatch(@start, @paid, @items, @results, @updated, @prior, @protected, @final ? @next : null)
     * => { items: @advance(@items, @batch.reply.output ?? [], @results, { append: [] }, @follow) }
   ]
   if @running || @blank || (@final && @next != null) [
@@ -97,7 +101,8 @@ exe @directStep(harness, start, prior, batch, response, items, turn, spent) = [
       if !@slept [ => { status: "empty", usage: @batch.usage, balance: @batch.balance } ]
     ]
     => { resume: true, state: {
-      ...@history, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance, withheld: @protected,
+      ...@history, turn: @turn, totals: @paid.usage.totals, balance: @paid.balance, withheld: @protected,
+      keepalive_off: @prior.keepalive_off || @tools.cache.off,
       no_options: @prior.no_options, answers: @accepted, blanks: @response.blanks,
       turns: @final ? 0 : @spent + 1
     } }
@@ -179,8 +184,9 @@ exe @drive(start, harness, services) = [
     let @response = @responsePlan(@reply, @cfg, @prior.totals, @balance, @start.request, @prior.blanks)
     let @selection = { model: @cfg.model, effort: @cfg.effort }
     let @batch = { ...@response.batch, turn: @turn, selection: @selection }
+    let @cache = @warming(@cfg, @reply._prefix, @batch, @prior.keepalive_off)
     let @step = match [
-      @start.standalone => @directStep(@harness, @start, @prior, @batch, @response, @items, @turn, @spent)
+      @start.standalone => @directStep(@harness, @start, @prior, @batch, @response, @items, @turn, @spent, @cache)
       * => null
     ]
     if @step.resume => continue @step.state
@@ -194,11 +200,12 @@ exe @drive(start, harness, services) = [
     let @accepted = @editTransition("accepted", {}, {})
     @bridge.set({ batch: { ...@batch, accepted: @accepted, "opening"?: @opening } })
     if @batch.disposition == "refused" => done { status: "refused" }
-    let @results = @dispatch(@turn, @response.calls, @start.host.timeout, @services, null)
+    let @results = @dispatch(@turn, @response.calls, @start.host.timeout, @services, null, @cache)
+    let @paid = @settled(@batch, @results.cache)
     >> Read edit flags only after every tool result is durable. The host retains the rollback buffer.
     let @facts = @services.turn_facts(@turn)
     if @facts.status.turn != @turn => bail "Unexpected checkpoint facts"
-    let @checkpointPlan = @commitPlan(@batch, @cfg.model, null, @facts.state, @facts.notices, @facts.status,
+    let @checkpointPlan = @commitPlan(@paid, @cfg.model, null, @facts.state, @facts.notices, @facts.status,
                                       @cfg.chat, @facts.interrupted, null)
     let @saved = @services.commit(@checkpointPlan)
     if @saved.turn != @turn => bail "Unexpected checkpoint acknowledgement"
@@ -217,7 +224,8 @@ exe @drive(start, harness, services) = [
     let @continuing = @messages.length == 0
     if @empty && @continuing [ let @delay = @services.pause(0.2) ]
     continue {
-      items: @context, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance,
+      items: @context, turn: @turn, totals: @paid.usage.totals, balance: @paid.balance,
+      keepalive_off: @prior.keepalive_off || @results.cache.off,
       no_options: @prior.no_options, blanks: @continuing ? @response.blanks : 0,
       turns: @continuing ? @spent + 1 : 0,
       refreshed: @continuing && @prior.refreshed

@@ -48,14 +48,21 @@ if @event.function == "read" [
 ]
 if @event.function != "save" [ bail "Unexpected standalone session callback" ]
 const @packet = @event.args.packet | @parse.strict
-if @packet.records.length [
+exe @lines(rows) = [
   >> Prefix each JSON line so mlld writes literal JSONL rather than formatting a single record as an object.
-  let @lines = for @record in @packet.records [
+  let @rowsOut = for @record in @rows [
     let @json = @record | @pretty
     let @compact = @json.replaceAll(/\n/g, "")
     => `|${@compact}`
   ]
-  let @batch = @lines.join("\n")
+  => @rowsOut.join("\n")
+]
+if @packet.journal.length [
+  let @journal = @lines(@packet.journal)
+  output @journal to `${@tmp}/journal`
+]
+if @packet.records.length [
+  let @batch = @lines(@packet.records)
   output @batch to `${@tmp}/records`
 ]
 if @packet.info [

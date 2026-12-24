@@ -1,0 +1,43 @@
+import { @price, @rounded } from "./usage.mld"
+
+>> The cap is per command, but savings, expiry and a failed refresh follow the frozen prefix across commands.
+exe @cachePlan(cfg, tokens, cost) = [
+  let @interval = @cfg.cache_keepalive_s
+  let @cap = @cfg.cache_keepalive_max ?? 200
+  if !@interval.isNumber() || @interval <= 0 || @interval >= 300 [ => null ]
+  if !@cap.isNumber() || @cap % 1 != 0 || @cap <= 0 [ => null ]
+  let @rates = @cfg.rates
+  let @tier = @rates.long && @tokens.input_tokens > @cfg.long_above ? @rates.long : @rates
+  let @read = @tier.cached_input
+  let @write = @tier.cache_write ?? @tier.input
+  if !@read.isNumber() || !@write.isNumber() || @read <= 0 || @read >= @write [ => null ]
+  let @prefix = @tokens.cached_tokens + @tokens.cache_write_tokens
+  if @prefix <= 0 [ => null ]
+  let @savings = @prefix * (@write - @read)
+  => { interval: @interval, cap: @cap, prefix: @prefix, read: @prefix * @read,
+       stop: @cost + @savings, budget: @cfg.max_cost_usd }
+]
+
+exe @refreshAllowed(plan, cost, count) = [
+  if !@plan || @count >= @plan.cap [ => false ]
+  let @after = @cost + @plan.read
+  => @after < @plan.stop && (!@plan.budget || @after <= @plan.budget)
+]
+
+>> Only measured counters are billable. A miss can include another write; pay for it but never repeat it.
+exe @cacheCharge(cfg, plan, bill, tokens) = [
+  let @fields = ["input_tokens", "cached_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens"]
+  if !@tokens || !@fields.every(@tokens[@item].isNumber() && @tokens[@item] >= 0 && @tokens[@item] % 1 == 0) [ => null ]
+  let @hit = @tokens.cached_tokens >= @plan.prefix && !@tokens.cache_write_tokens && !@tokens.output_tokens
+  let @cost = @price(@tokens, @cfg.rates, @cfg.long_above, null)
+  let @usage = @bill.usage
+  let @old = @usage.totals
+  let @sums = @fields.reduce({ ...@acc, [@item]: @old[@item] + @tokens[@item] }, @old)
+  let @total = @rounded((@old.cache_keepalive_cost_usd ?? 0) + @cost, 1000000)
+  let @totals = { ...@sums, cache_keepalives: (@old.cache_keepalives ?? 0) + 1, cache_keepalive_cost_usd: @total }
+  let @balance = { ...@bill.balance, cost_usd: @rounded(@bill.balance.cost_usd + @cost, 1000000) }
+  let @entry = { kind: "cache_keepalive", ok: true, hit: @hit, ...@tokens, cost_usd: @rounded(@cost, 1000000) }
+  => { usage: { ...@usage, totals: @totals, cost: @usage.cost + @cost }, balance: @balance, entry: @entry }
+]
+
+export { @cachePlan, @refreshAllowed, @cacheCharge }

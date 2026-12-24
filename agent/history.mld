@@ -39,7 +39,9 @@ exe @counters(usage) = [
   ]
   let @totals = @names.reduce({ ...@acc, [@item]: @usage.totals[@item] ?? 0 }, {})
   if !@usage.totals.isObject() || !@names.every(@totals[@item].isNumber()) => bail "Invalid usage counters"
-  => @totals
+  if !@usage.totals.cache_keepalives.isNumber() || !@usage.totals.cache_keepalive_cost_usd.isNumber() [ => @totals ]
+  => { ...@totals, cache_keepalives: @usage.totals.cache_keepalives,
+       cache_keepalive_cost_usd: @usage.totals.cache_keepalive_cost_usd }
 ]
 
 >> Native forks preserve event addresses and assistant payloads. Only count work through the selected checkpoint.

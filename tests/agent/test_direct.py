@@ -689,3 +689,39 @@ def test_standalone_context_without_git(standalone, tmp_path):
     assert "Only this folder" in actual and "Not a parent" not in actual and "git repository:" not in actual
     assert "firmhand mcp" in actual and "- visible" in actual and "- remote" in actual
     assert "disabled" not in actual and "private" not in actual and not Path("unexpected").exists()
+
+
+def test_direct_refresh(standalone, tmp_path):
+    _, invoke = standalone
+    tool = fake.tool_use("mlld", 1, source='const @delay = for parallel(2, 700ms) @i in [1,2] => @i\nshow "ready"')
+    with contextlib.closing(fake.FakeAnthropic([])) as api:
+        pin_test_provider(api)
+        reply = invoke([tool], [fake.text("Done")], provider="anthropic", api=api, model="claude-opus-4-8",
+                       cache_keepalive_s=0.15, cache_keepalive_max=1)
+        original = api.requests[1]
+        resumed = invoke([fake.text("Resumed")], resume=reply["session"], provider="anthropic", api=api,
+                         model="claude-opus-4-8")
+    assert len(api.keepalives) == 1
+    assert api.keepalives == [dict(api.requests[0], stream=False, max_tokens=0)]
+    assert "ready" in json.dumps(original["messages"][-2])
+    journal = tmp_path / ".firmhand/sessions" / reply["session"] / "log/journal.jsonl"
+    entry = json.loads(journal.read_text())
+    assert entry["turn"] == 1 and entry["hit"] and entry["kind"] == "cache_keepalive"
+    assert "messages" not in entry and "tools" not in entry
+    meta = fakes.meta(tmp_path / ".firmhand/sessions" / reply["session"])
+    assert meta["model_calls"] == 3 and meta["last_context_tokens"] == 1000
+    assert meta["cached_tokens"] == 3 * 850 + 995
+    assert resumed["usage"]["totals"]["cache_keepalives"] == 1
+
+
+def test_direct_refresh_cost_limit(standalone, tmp_path):
+    _, invoke = standalone
+    tool = fake.tool_use("mlld", 1, source='const @delay = for parallel(2, 500ms) @i in [1,2] => @i')
+    with contextlib.closing(fake.FakeAnthropic([])) as api:
+        pin_test_provider(api)
+        reply = invoke([tool], provider="anthropic", api=api, model="claude-opus-5-5",
+                       cache_keepalive_s=0.1, max_cost_usd=0.00182)
+    assert len(api.keepalives) == 1 and len(api.requests) == 1
+    assert reply["status"] == "stopped_max_cost"
+    meta = fakes.meta(tmp_path / ".firmhand/sessions" / reply["session"])
+    assert meta["turn"] == meta["model_calls"] == 1 and meta["cost_usd"] == 0.001839

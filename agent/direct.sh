@@ -167,6 +167,12 @@ while IFS= read -r frame <&5; do
         tape record --batch - < "$tmp/batch" >/dev/null
         rm "$tmp/records" "$tmp/batch"
     fi
+    if [ -f "$tmp/journal" ]; then
+        if [ -L "$dir/log" ] || [ -L "$dir/log/journal.jsonl" ]; then echo 'Refusing linked journal' >&2; exit 1; fi
+        mkdir -p "$dir/log"
+        cut -c 2- "$tmp/journal" >> "$dir/log/journal.jsonl"
+        rm "$tmp/journal"
+    fi
     for file in session.json config.json task.md transcript.json; do
         if [ -f "$tmp/$file" ]; then mv "$tmp/$file" "$dir/$file"; fi
     done

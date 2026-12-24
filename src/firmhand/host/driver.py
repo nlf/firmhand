@@ -474,6 +474,28 @@ class Driver:
             self.history.record_opening(batch, prefix, self.account_tag(self.history))
             self.host.save_meta()
 
+    def refresh(self, batch, charge):
+        # The callback carries only usage and sanitized journal rows, never the request or provider error.
+        usage, balance = charge["usage"], charge["balance"]
+        previous = batch["usage"]
+        totals = usage["totals"]
+        fields = {*previous["totals"], "cache_keepalives", "cache_keepalive_cost_usd"}
+        if (not set(totals) <= fields or not set(previous["totals"]) <= set(totals)
+                or usage["tokens"] != previous["tokens"] or set(balance) != set(batch["balance"])
+                or balance["cost_usd"] < batch["balance"]["cost_usd"]
+                or totals["model_calls"] != previous["totals"]["model_calls"]
+                or totals["last_context_tokens"] != previous["totals"]["last_context_tokens"]):
+            raise Stop("Invalid cache refresh charge")
+        for key, value in totals.items():
+            if key != "cache_keepalive_cost_usd":
+                totals[key] = int(value)
+        batch.update(usage=usage, balance=balance)
+        self.host.meta.update(totals)
+        self.host.meta.update(balance)
+        for entry in charge["entries"]:
+            self.host.journal(**entry)
+        self.host.save_meta()
+
     def turn_facts(self):
         self.load_transcript_if_edited(when="mid-turn")
         return {"state": self.edit_state(), "notices": self.host.notes, "interrupted": self.interrupted,
@@ -511,7 +533,8 @@ class Driver:
 
     def settings_inputs(self):
         # The full session config can contain environment overrides and connection details.
-        fields = ("model", "accounts", "parallel_tool_calls", "prompt_cache_key", "reasoning_effort",
+        fields = ("model", "accounts", "cache_keepalive_s", "cache_keepalive_max",
+                  "parallel_tool_calls", "prompt_cache_key", "reasoning_effort",
                   "reasoning_summary", "service_tier", "pricing_per_token", "request_max_retries",
                   "stream_max_retries", "retry_budget_s", "stream_idle_timeout_ms", "max_turns", "max_cost_usd")
         model = str(self.host.cfg["model"])
@@ -634,6 +657,8 @@ class Driver:
                 if awaiting_result is None or not workspace_slot(active, next_slot, argument):
                     raise Stop("Unexpected workspace result from agent.mld")
                 item, event = self.history.result(awaiting_result, argument.get("plan"))
+                if "refresh" in argument:
+                    self.refresh(active, argument["refresh"])
                 self.host.items.append(item)
                 self.host.observe(**event)
                 awaiting_result = None

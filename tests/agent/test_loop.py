@@ -128,7 +128,7 @@ def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatc
     script = run.AGENT_DIR / "dispatch.mld"
     source = script.read_text()
     if fault == "duplicate":
-        dispatch = "    let @facts = match ["
+        dispatch = "    let @observed = @runTool("
         source = source.replace(dispatch, "    let @again = @services.workspace(@request)\n" + dispatch)
     elif fault == "mixed":
         source = source.replace("...@intent, records:", '...@intent, skip: "interrupted", records:')

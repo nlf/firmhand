@@ -1,0 +1,64 @@
+import { @cachePlan, @refreshAllowed, @cacheCharge } from "./keepalive.mld"
+import { @refresh } from "./providers/transport.mld"
+
+>> Local to one interpreter. Never route the frozen request through a workspace callback or session record.
+state .untrusted @job = { done: boolean? }
+exe @finished(value) = [
+  @job.set({ done: @value })
+  => true
+]
+
+exe @warming(cfg, prefix, batch, off) = [
+  if @off || !@prefix || !@batch.pending [ => null ]
+  let @plan = @cachePlan(@cfg, @batch.usage.tokens, @batch.balance.cost_usd)
+  if !@plan [ => null ]
+  let @bill = { usage: @batch.usage, balance: @batch.balance }
+  => { cfg: @cfg, prefix: @prefix, started: @prefix.start, plan: @plan, bill: @bill }
+]
+
+exe @settled(batch, cache) = [
+  if !@cache.bill [ => @batch ]
+  => { ...@batch, usage: @cache.bill.usage, balance: @cache.bill.balance }
+]
+
+exe @age(start, now) = [ => @now.seconds - @start.seconds + (@now.nanos - @start.nanos) / 1000000000 ]
+
+exe @eligible(cache, timeout) = [
+  if !@cache.plan [ => false ]
+  let @elapsed = @age(@cache.started, @now.parseTime())
+  => @elapsed < 300 && @elapsed + @timeout >= @cache.plan.interval
+]
+
+exe @watch(cache, timeout) = [
+  let @begin = @now.parseTime()
+  let @result = loop(endless) [
+    let @state = @input ?? { started: @cache.started, bill: @cache.bill, entries: [] }
+    if @job.done || @state.stop => done @state
+    let @clock = @now.parseTime()
+    let @ageS = @age(@state.started, @clock)
+    if @ageS >= 300 || @age(@begin, @clock) >= @timeout => done @state
+    if !@refreshAllowed(@cache.plan, @state.bill.balance.cost_usd, @state.entries.length) => done @state
+    if @ageS < @cache.plan.interval || @age(@begin, @clock) < 0.05 [
+      let @tick = for parallel(2, 100ms) @i in [1, 2] => @i
+      continue @state
+    ]
+    if @job.done => done @state
+    let @sent = try @refresh(@cache.cfg, @cache.prefix)
+    let @value = @sent.value
+    let @charged = try @cacheCharge(@cache.cfg, @cache.plan, @state.bill, @value.tokens)
+    let @paid = @charged.value
+    let @failed = { kind: "cache_keepalive", ok: false, status: @value.status }
+    let @record = @paid.entry ?? @failed
+    let @entry = { ...@record, ts: @clock.seconds + @clock.nanos / 1000000000 }
+    let @off = !@paid && [400, 404, 422].includes(@value.status)
+    continue { started: @clock, bill: @paid ?? @state.bill, entries: [...@state.entries, @entry],
+               stop: !@entry.hit, off: @off }
+  ]
+  if !@result.entries.length [ => { cache: @cache } ]
+  let @bill = { usage: @result.bill.usage, balance: @result.bill.balance }
+  let @next = { ...@cache, bill: @bill, started: @result.started, off: @result.off,
+                plan: @result.stop ? null : @cache.plan }
+  => { cache: @next, charge: { ...@bill, entries: @result.entries } }
+]
+
+export { @warming, @settled, @watch, @finished, @eligible }

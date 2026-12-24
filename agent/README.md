@@ -352,6 +352,14 @@ account tag and any redacted replacement and rollback snapshots, then saves befo
 continuation, the callback returns a context delta or replacement and any steering. For a chat follow-up, the
 host sends the context update separately with the next message so it can include edits made while waiting.
 
+For Anthropic tool batches, `warm.mld` can refresh a live five-minute cache while the workspace is busy.
+The exact provider request stays inside the interpreter. Only a non-streaming `max_tokens: 0` copy goes back
+to its original endpoint. `cache_keepalive_s` defaults to 240 seconds from request start (0 or null disables it);
+`cache_keepalive_max` caps reads per command. Paid refreshes count toward session usage and `max_cost_usd`,
+not turns or context size. Refreshes stop on expiry, failure, a partial hit or exhausted savings. The tool has
+its own timeout; an in-flight native refresh has a separate one-second timeout. The result checkpoint includes
+refresh costs, and `log/journal.jsonl` gets a `cache_keepalive` entry with no request or response content.
+
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 
 The launcher prints the session ID on stderr. `firmhand sessions` and `firmhand --sessions` (JSON) read the same

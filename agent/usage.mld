@@ -32,7 +32,9 @@ exe @account(previous, tokens, cfg, reply, balance, request) = [
   let @sums = @tokens.mx.keys.reduce({ ...@acc, [@item]: (@previous[@item] ?? 0) + @tokens[@item] }, {})
   >> Copilot may compact its disposable SDK session. Charge usage, but measure the full imported prefix.
   let @used = @cfg.provider == "copilot" ? (@reply.context ?? @tokens.input_tokens) : @tokens.input_tokens
-  let @totals = { ...@sums, model_calls: (@previous.model_calls ?? 0) + 1, last_context_tokens: @used }
+  let @reads = { "cache_keepalives"?: @previous.cache_keepalives,
+                 "cache_keepalive_cost_usd"?: @previous.cache_keepalive_cost_usd }
+  let @totals = { ...@sums, ...@reads, model_calls: (@previous.model_calls ?? 0) + 1, last_context_tokens: @used }
   let @cost = @price(@tokens, @cfg.rates, @cfg.long_above, @reply.usage.cost_usd)
   let @elapsed = @reply._latency_s ?? 0
   >> Add the unrounded measurement to the previous balance, not the rounded journal amount.
@@ -57,4 +59,4 @@ exe @turnLimit(cfg, spent, cost) = match [
   * => null
 ]
 
-export { @account, @rounded, @turnLimit }
+export { @price, @account, @rounded, @turnLimit }

@@ -90,7 +90,28 @@ exe @apiComplete(cfg, items) = [
     * => @assemble(@r.body, @cfg.diagnostic)
   ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
-  => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
+  let @warm = @claude && @cfg.cache_keepalive_s && @reply.status == "completed"
+  let @tools = @warm && @reply.output.some(@item.type == "function_call")
+  let @prefix = @tools ? { start: @start, url: @url, options: @options } : null
+  => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0, "_prefix"?: @prefix }
+]
+
+>> Reuse the exact serialized inputs, including images and cache breakpoints. Never retry or request generation.
+exe @refresh(cfg, prefix) = [
+  let @zero = { ...@prefix.options.body, max_tokens: 0, stream: false }
+  let @post = { ...@prefix.options, body: @zero }
+  let @url = @prefix.url
+  let @r = match [
+    @cfg.directKey => @http.request(@url, @post) using secret:directClaude with { timeout: 1000 }
+    @cfg.keyed => @http.request(@url, @post) using secret:anthropicKey with { timeout: 1000 }
+    * => @http.request(@url, @post) with { timeout: 1000 }
+  ]
+  if !@r.ok || !@r.body.usage.isObject() [ => { status: @r.status } ]
+  let @u = @r.body.usage
+  let @read = @u.cache_read_input_tokens ?? 0
+  let @write = @u.cache_creation_input_tokens ?? 0
+  => { tokens: { input_tokens: @u.input_tokens + @read + @write, cached_tokens: @read,
+                 cache_write_tokens: @write, output_tokens: @u.output_tokens, reasoning_tokens: 0 } }
 ]
 
 >> Streaming GUI clients keep provider-shaped history. Never return response headers, request options or secrets.
@@ -122,4 +143,4 @@ exe @displayPost(request) = [
   => { body: @r.body }
 ]
 
-export { @apiComplete, @displayPost }
+export { @refresh, @apiComplete, @displayPost }
