@@ -125,7 +125,7 @@ def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatc
     server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]]
     execute = Mock(return_value="Done.")
     monkeypatch.setattr(run.Driver, "tool_mlld", execute)
-    script = run.AGENT_DIR / "loop.mld"
+    script = run.AGENT_DIR / "dispatch.mld"
     source = script.read_text()
     if fault == "duplicate":
         dispatch = "    let @facts = match ["
@@ -160,7 +160,7 @@ def test_result_required_before_next_script(launch, tmp_path, monkeypatch, fault
     server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]]
     execute = Mock(return_value="Done.")
     monkeypatch.setattr(run.Driver, "tool_mlld", execute)
-    script = run.AGENT_DIR / "loop.mld"
+    script = run.AGENT_DIR / "dispatch.mld"
     source = script.read_text()
     save = "@services.save_result({ ...@slot, plan: @plan })"
     if fault == "write_failed":

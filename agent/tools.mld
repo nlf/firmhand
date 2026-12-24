@@ -45,6 +45,10 @@ exe @timeoutError(value) = [
 ]
 
 exe @prepareTool(call, fallback) = [
+  >> Fallback transports can deliver parseable arguments even after a token limit cut the call short.
+  if @call.invalid || (@call.status != null && @call.status != "completed") [
+    => { error: "the response was cut off before this call was complete; it was not run" }
+  ]
   let @name = @call.name ?? "None"
   let @raw = @call.arguments
   let @invalid = { error: `${@name}: arguments are not valid JSON` }

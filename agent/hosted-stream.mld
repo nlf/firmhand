@@ -1,5 +1,9 @@
 import { @exchange } from @firmhand/stream
-import { @streamTurn } from "./stream-loop.mld"
+import { @streamTurn, @streamWorkspace, @streamSave } from "./stream-loop.mld"
 
-const @result = @streamTurn(@input.sdk, @exchange)
+exe @workspace(intent) = @streamWorkspace(@exchange, @intent)
+exe @saveResult(packet) = @streamSave(@exchange, @packet)
+
+const @services = { exchange: @exchange, workspace: @workspace, save_result: @saveResult }
+const @result = @streamTurn(@input.sdk, @services)
 => @result

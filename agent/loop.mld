@@ -1,10 +1,8 @@
+import { @dispatch } from "./dispatch.mld"
 import { @images } from "./images.mld"
-import { @scriptEvent } from "./events.mld"
 import { @editTransition } from "./edits.mld"
 import { @repairEdit } from "./session-edits.mld"
 import { @persist, @batchMeta, @beginBatch, @endBatch } from "./session.mld"
-import { @executeCall } from "./direct.mld"
-import { @toolOutcome } from "./results.mld"
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
 import { @complete, @digest } from "./providers/openai.mld"
 import { @apiComplete } from "./providers/transport.mld"
@@ -13,7 +11,7 @@ import { @retryPlan } from "./retry.mld"
 import { @responsePlan } from "./response.mld"
 import { @commitPlan } from "./turn.mld"
 import { @advance, @userItem } from "./transcript.mld"
-import { @callRecord, @checkpoint } from "./recording.mld"
+import { @checkpoint } from "./recording.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
@@ -21,46 +19,6 @@ import { @prepareTool } from "./tools.mld"
 state external .untrusted @bridge = {
   retry: object?, batch: object?, ack: object
 }
-
-exe @dispatch(turn, calls, timeout, services, direct) = [
-  let @initial = { items: [], withheld: @direct.withheld ?? [] }
-  if !@calls.length [ => @initial ]
-  >> Steering can arrive while the model is responding, before the first tool starts.
-  let @first = @direct ? { turn: @turn, number: 0 } : @services.workspace({ turn: @turn, number: 0 })
-  let @results = loop(endless) [
-    let @previous = @input ?? { receipt: @first, ...@initial }
-    let @gate = @previous.receipt
-    let @index = @previous.items.length
-    if @gate.turn != @turn || @gate.number != @index => bail "Unexpected workspace receipt"
-    if @index == @calls.length => done @previous
-    let @call = @calls[@index]
-    let @skip = match [
-      @gate.interrupted => "interrupted"
-      @gate.redirected => "redirected"
-      * => null
-    ]
-    let @action = @skip != null ? { skip: @skip } : @prepareTool(@call, @timeout)
-    let @intent = { turn: @turn, number: @index + 1, call_id: @call.call_id, ...@action }
-    let @records = @skip == null ? @callRecord(@intent) : []
-    let @display = @direct ? null : @scriptEvent(@call.call_id, @action.args, false, true)
-    let @request = { ...@intent, records: @records, "display"?: @display }
-    let @hidden = @previous.withheld.includes(@call.call_id)
-    let @facts = match [
-      @direct => @executeCall(@direct, @request, @hidden)
-      * => @services.workspace(@request)
-    ]
-    if !@direct && @facts.call_id != @call.call_id => bail "Unexpected workspace result"
-    let @plan = @toolOutcome(@call.call_id, @skip, @action, @facts)
-    >> Persist before checking steering or dispatching another script. A lost acknowledgement is never retried.
-    let @slot = { turn: @turn, number: @index + 1 }
-    if @direct [ @persist(@direct.save, { records: @plan.records }) ]
-    let @next = @direct ? @slot : @services.save_result({ ...@slot, plan: @plan })
-    let @protect = @direct && @facts.withheld && !@hidden
-    let @ids = @protect ? [...@previous.withheld, @call.call_id] : @previous.withheld
-    continue { receipt: @next, items: [...@previous.items, @plan.item], withheld: @ids }
-  ]
-  => @results
-]
 
 >> Wait for the next message without polling external state while the user is thinking.
 exe @prompt() = match ask "Next message" [
