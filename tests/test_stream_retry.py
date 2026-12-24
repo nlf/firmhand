@@ -54,6 +54,80 @@ def test_request_retries_reset_after_stream_failure_without_spending_turns(clien
     assert "local diagnostic" not in str(client.actions)
 
 
+@pytest.mark.parametrize("rates", [None, {
+    "input": 0.001, "cached_input": 0.0001, "output": 0.003, "long_above": 1000,
+    "long": {"input": 0.002, "cached_input": 0.0003, "cache_write": 0.005, "output": 0.006},
+}])
+def test_stream_bills_responses_in_live_loop(client, tmp_path, monkeypatch, rates):
+    client.cfg.update(pricing_per_token=rates)
+    reference = agent.Agent(tmp_path / "reference")
+    reference.cfg.update(client.cfg)
+    usage = dict(input_tokens=1000, output_tokens=100, cost_usd=0.1234567, private="private-extra",
+                 input_tokens_details=dict(cached_tokens=800, cache_write_tokens=10),
+                 output_tokens_details=dict(reasoning_tokens=35))
+    replies = [dict(status="completed", usage=usage, output=[fakes.call("unknown", 1)]),
+               dict(status="completed", usage=dict(usage, input_tokens=1001), output=[]),
+               dict(status="completed", output=[say("done")])]
+    for reply in replies:
+        reference.account(reply)
+    monkeypatch.setattr(client, "account", lambda *_: pytest.fail("Python billed a response"))
+    client.script = list(replies)
+    assert client.run_turn() == ("replied", "done")
+    assert "private-extra" not in str(client.actions)
+    for key in ("input_tokens", "cached_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens",
+                "last_context_tokens", "model_calls", "cost_usd", "cost_known"):
+        assert client.meta[key] == reference.meta[key], key
+    assert type(client.meta["input_tokens"]) is int
+
+    def charges(h):
+        rows = [json.loads(line) for line in (h.log_dir / "journal.jsonl").read_text().splitlines()]
+        return [{k: v for k, v in row.items() if k not in ("ts", "latency_s", "turn")} for row in rows
+                if row["kind"] == "model_call"]
+
+    assert charges(client) == charges(reference)
+
+
+def test_stream_bills_refusal_without_copying_output(client, monkeypatch):
+    client.cfg.update(pricing_per_token=None)
+    client.script = [dict(status="completed", usage=dict(cost_usd=0.625), refusal={"category": "test"},
+                          output=[say("discarded text"), fakes.call("mlld", 1, source="discarded source")])]
+    monkeypatch.setattr(client, "account", lambda *_: pytest.fail("Python billed a refusal"))
+    assert client.run_turn()[0] == "stopped_refusal"
+    assert client.meta["model_calls"] == 1 and client.meta["cost_usd"] == 0.625
+    assert "discarded" not in str(client.actions) and "discarded" not in str(client.items)
+    assert json.loads((client.state_dir / "meta.json").read_text())["cost_usd"] == 0.625
+
+
+def test_stream_billing_keeps_intermediate_charges(client):
+    client.cfg.update(max_cost_usd=0.5, pricing_per_token=None)
+
+    def chain(host):
+        host.account(dict(usage=dict(input_tokens=120, cost_usd=0.25)))
+        return dict(status="completed", usage=dict(input_tokens=20, cost_usd=0.25),
+                    output=[fakes.call("unknown", 1)])
+
+    client.script = [chain, "unexpected"]
+    assert client.run_turn()[0] == "stopped_max_cost"
+    assert client.meta["cost_usd"] == 0.5 and client.meta["input_tokens"] == 140
+    assert client.meta["model_calls"] == 2 and client.meta["turn"] == 1
+
+
+@pytest.mark.parametrize("field", ["turn", "totals", "balance"])
+def test_stream_invalid_charge_stops_before_tool(client, monkeypatch, field):
+    apply = stream.StreamTurn.apply
+
+    def corrupt(self, action):
+        if action["op"] == "accept":
+            action = {**action, field: None}
+        return apply(self, action)
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    client.script = [dict(status="completed", output=[fakes.call("mlld", 1, source="show 1")])]
+    with pytest.raises(stream.HistoryError, match="Invalid streaming charge"):
+        client.run_turn()
+    assert client.meta["turn"] == client.meta["model_calls"] == client.meta["tool_calls"] == 0
+
+
 def test_refresh_is_once_and_transient_auth_failure_keeps_force_refresh(client):
     refreshes = []
 

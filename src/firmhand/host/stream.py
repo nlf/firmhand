@@ -418,21 +418,59 @@ class StreamTurn:
                 json.JSONDecodeError, *agent.NETWORK_ERRORS) as exc:
             return self.failed_attempt(exc)
         self.credentials = None
-        host.meta["turn"], host.pending_turn = host.pending_turn, None
-        received = host.receive_stream(self.response)
-        if isinstance(received, str):
-            self.failure = "stopped_refusal", received
-            return {"failed": True}
-        self.items, self.calls, self.text = received
         self.phase = "received"
+        self.refused = host.refusal_details(self.response) is not None
+        receipt = dict(turn=host.pending_turn, billing=self.billing_facts())
+        if self.refused:
+            return dict(receipt, refused=True)
+        self.items, self.calls, self.text = host.provider.digest(
+            self.response, bool(host.cfg.get("keep_reasoning_items", True)))
         calls = [{k: call.get(k) for k in ("name", "call_id", "arguments", "invalid")} for call in self.calls]
         if host.provider.name == providers.RESPONSES and calls:
             # Per-item completion is a dispatch fact, not a field in replayable history.
             items = (it for it in self.response["output"] if it.get("type") == "function_call")
             for call, item in zip(calls, items, strict=True):
                 call["status"] = item.get("status")
-        return dict(calls=calls, turn=host.meta["turn"], incomplete=self.response.get("status") == "incomplete",
+        return dict(receipt, calls=calls, incomplete=self.response.get("status") == "incomplete",
                     spoken=bool(self.text.strip()))
+
+    def billing_facts(self):
+        # Only numeric measurements cross this boundary, not provider extensions or refused content.
+        host, resp = self.host, self.response
+        usage = resp.get("usage") or {}
+        self.tokens = host.token_counts(usage)
+        previous = {k: host.meta.get(k, 0) for k in (*self.tokens, "model_calls")}
+        balance = {k: host.meta[k] for k in ("cost_usd", "cost_known", "model_latency_s")}
+        cost = usage.get("cost_usd")
+        context = resp.get("_provider_context_tokens")
+        return dict(previous=previous, balance=balance, tokens=self.tokens, _latency_s=resp["_latency_s"],
+                    usage={"cost_usd": cost if type(cost) in (int, float) else None},
+                    context=context if type(context) is int and context > 0 else None)
+
+    def charge(self, action):
+        host, resp = self.host, self.response
+        totals, balance = action.get("totals"), action.get("balance")
+
+        def number(value):
+            return type(value) in (int, float) and math.isfinite(value)
+
+        if (not number(action.get("turn")) or action["turn"] != host.pending_turn
+                or not isinstance(totals, dict) or set(totals) != {*self.tokens, "model_calls", "last_context_tokens"}
+                or not all(number(n) and n % 1 == 0 for n in totals.values())
+                or totals["model_calls"] != host.meta["model_calls"] + 1
+                or not isinstance(balance, dict) or set(balance) != {"cost_usd", "cost_known", "model_latency_s"}
+                or not number(balance["cost_usd"]) or type(balance["cost_known"]) is not bool
+                or not number(balance["model_latency_s"]) or not number(action.get("latency"))
+                or "cost" not in action or (action["cost"] is not None and not number(action["cost"]))):
+            raise HistoryError("Invalid streaming charge")
+        host.meta["turn"], host.pending_turn = host.pending_turn, None
+        host.begin_response(resp)
+        host.meta.update({k: int(v) for k, v in totals.items()})
+        host.meta.update(balance)
+        host.context_est = None
+        host.journal("model_call", request=host._req, model=resp.get("model"), request_model=str(host.cfg.get("model")),
+                     status=resp.get("status"), **self.tokens, cost_usd=action["cost"], latency_s=action["latency"],
+                     incomplete=resp.get("incomplete_details"))
 
     def execute_tool(self, args, number):
         def dispatch(*fields):
@@ -489,7 +527,16 @@ class StreamTurn:
         if not isinstance(action, dict) or not isinstance(action.get("op"), str):
             raise HistoryError("Invalid streaming action")
         op = action["op"]
-        if self.phase == "received" and op in ("accept", "empty"):
+        if self.phase == "received" and op in ("accept", "empty", "refused"):
+            if self.refused != (op == "refused"):
+                raise HistoryError("Unexpected stream disposition")
+            self.charge(action)
+            if self.refused:
+                self.failure = "stopped_refusal", host.handle_refusal(self.response)
+                host.save_transcript()
+                host.save_meta()
+                self.phase = "stopped"
+                return {"ok": True}
             if op == "empty":
                 count = action.get("count")
                 if (type(count) not in (int, float) or count < 1 or count % 1 != 0
@@ -508,9 +555,8 @@ class StreamTurn:
                 raise HistoryError("Unexpected streaming attempt")
             if op == "resume":
                 host.flush_notes()
-                return dict(self.attempt(), cost=host.meta["cost_usd"])
-            receipt = self.retry(action) if op == "retry" else self.recover(action)
-            return dict(receipt, cost=host.meta["cost_usd"])
+                return self.attempt()
+            return self.retry(action) if op == "retry" else self.recover(action)
         if op != self.phase or self.failure:
             raise HistoryError("Unexpected stream operation")
         if op == "stream":
@@ -520,7 +566,7 @@ class StreamTurn:
             host.start_stream(self.progress)
             host._retry_waited = 0.0
             self.refreshed = self.force_refresh = False
-            return dict(self.attempt(), cost=host.meta["cost_usd"])
+            return self.attempt()
         elif op in ("tool", "result"):
             return self.tool_exchange(action)
         elif op == "commit":
@@ -545,7 +591,10 @@ class StreamTurn:
     def run(self):
         host = self.host
         cfg = host.cfg
+        rates = host.pricing()
         payload = dict(max_turns=int(cfg.get("max_turns") or 0), max_cost_usd=float(cfg.get("max_cost_usd") or 0),
+                       provider=host.provider.name, rates=rates,
+                       long_above=int(rates.get("long_above") or agent.LONG_CONTEXT_ABOVE),
                        cost=host.meta["cost_usd"], timeout=cfg.get("bash_timeout_s"),
                        request_max_retries=host._retry_limit("request_max_retries"),
                        stream_max_retries=host._retry_limit("stream_max_retries"),

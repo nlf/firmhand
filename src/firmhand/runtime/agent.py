@@ -752,10 +752,8 @@ class SessionHost:
         return added
 
     # ---- classifier refusals ------------------------------------------------------------------------------------- #
-    def handle_refusal(self, resp: dict[str, Any]) -> str | None:
-        """A response that a safety classifier stopped ends the turn: none of it is
-        kept in the transcript or run, and the request is not retried or sent to another model. Returns what the
-        person is told, or None when the response is not a refusal."""
+    @staticmethod
+    def refusal_details(resp: dict[str, Any]) -> Any:
         details = resp.get("refusal")
         output = resp.get("output")
         if details is None and isinstance(output, list):
@@ -764,6 +762,13 @@ class SessionHost:
                         part.get("type") == "refusal" for part in item.get("content") or []):
                     details = {"type": "refusal"}
                     break
+        return details
+
+    def handle_refusal(self, resp: dict[str, Any]) -> str | None:
+        """A response that a safety classifier stopped ends the turn: none of it is
+        kept in the transcript or run, and the request is not retried or sent to another model. Returns what the
+        person is told, or None when the response is not a refusal."""
+        details = self.refusal_details(resp)
         if details is None:
             return None
         category = details.get("category") if isinstance(details, dict) else None
@@ -1381,18 +1386,29 @@ class StreamHost(SessionHost):
         if self._req is not None:
             self.trace.response(self._req, ok, **fields)
 
-    def _rates(self, inp: int) -> dict[str, Any]:
+    def pricing(self) -> dict[str, Any]:
         model = str(self.cfg.get("model"))
-        pr = self.cfg.get("pricing_per_token") or PRICING.get(base_model(model)) or cached_pricing(model) or {}
+        return self.cfg.get("pricing_per_token") or PRICING.get(base_model(model)) or cached_pricing(model) or {}
+
+    def _rates(self, inp: int) -> dict[str, Any]:
+        pr = self.pricing()
         return pr["long"] if pr.get("long") and inp > int(pr.get("long_above") or LONG_CONTEXT_ABOVE) else pr
 
-    def account(self, resp: dict[str, Any], *, keepalive: bool = False) -> None:
-        u = resp.get("usage") or {}
+    @staticmethod
+    def token_counts(u: dict[str, Any]) -> dict[str, int]:
         inp = int(u.get("input_tokens") or 0)
         cached = int(((u.get("input_tokens_details") or {}).get("cached_tokens")) or 0)
         written = int(((u.get("input_tokens_details") or {}).get("cache_write_tokens")) or 0)
         out = int(u.get("output_tokens") or 0)
         reasoning = int(((u.get("output_tokens_details") or {}).get("reasoning_tokens")) or 0)
+        return dict(input_tokens=inp, cached_tokens=cached, cache_write_tokens=written,
+                    output_tokens=out, reasoning_tokens=reasoning)
+
+    def account(self, resp: dict[str, Any], *, keepalive: bool = False) -> None:
+        u = resp.get("usage") or {}
+        counts = self.token_counts(u)
+        inp, cached, written = counts["input_tokens"], counts["cached_tokens"], counts["cache_write_tokens"]
+        out, reasoning = counts["output_tokens"], counts["reasoning_tokens"]
         priced = str(self.cfg.get("model"))
         rate = self._rates(inp)
         m = self.meta
@@ -1691,11 +1707,14 @@ class StreamHost(SessionHost):
                                     f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
         return "error", self.failure_text(exc)
 
-    def receive_stream(self, resp, checkpoint=None):
-        m = self.meta
+    def begin_response(self, resp):
         self.edited_pending = False      # the API accepted what we sent
         if resp.get("_steered"):
             self.steered(list(resp["_steered"]))
+
+    def receive_stream(self, resp, checkpoint=None):
+        m = self.meta
+        self.begin_response(resp)
         self.account(resp)
         if checkpoint is not None:
             self.meta["compaction_usage"] = {**checkpoint, "tokens": m["last_context_tokens"]}

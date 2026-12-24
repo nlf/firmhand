@@ -1,5 +1,5 @@
 import { @requestStream } from "./stream-retry.mld"
-import { @turnLimit } from "./usage.mld"
+import { @turnLimit, @account } from "./usage.mld"
 import { @dispatch } from "./dispatch.mld"
 import { @completion } from "./response.mld"
 import { @statusLine, @turnRoute } from "./transcript.mld"
@@ -30,9 +30,9 @@ exe @streamSave(exchange, packet) = [
 ]
 
 >> The last result (or accept for a text-only reply) returns post-edit status facts, not the transcript.
-exe @checkpoint(reply, timeout, services) = [
+exe @checkpoint(reply, timeout, services, charge) = [
   let @exchange = @services.exchange
-  let @accepted = @exchange({ op: "accept" })
+  let @accepted = @exchange({ op: "accept", ...@charge })
   if !@accepted.ok => bail "Missing stream acknowledgement"
   let @calls = @reply.incomplete ? @reply.calls.map({ ...@item, invalid: true }) : @reply.calls
   let @results = @dispatch(@reply.turn, @calls, @timeout, @services, null)
@@ -51,13 +51,24 @@ exe @streamTurn(cfg, services) = [
     if @limit => done @limit
     let @reply = @requestStream(@cfg, @exchange)
     if @reply.failed => done "failed"
+    >> A steered WebSocket chain or cache refresh can charge the session between checkpoints.
+    let @facts = @reply.billing
+    let @bill = @account(@facts.previous, @facts.tokens, @cfg, @facts, @facts.balance, null)
+    let @charge = {
+      turn: @reply.turn, totals: @bill.usage.totals, balance: @bill.balance,
+      cost: @bill.journal.cost_usd, latency: @bill.journal.latency_s
+    }
+    if @reply.refused [
+      @exchange({ op: "refused", ...@charge })
+      done "failed"
+    ]
     let @turns = @prior.turns + 1
     let @plan = @completion(@reply.calls, @reply.incomplete, @reply.spoken, @prior.blanks)
-    let @action = { op: "empty", count: @plan.blanks, retry: @plan.more }
+    let @action = { op: "empty", ...@charge, count: @plan.blanks, retry: @plan.more }
     let @ack = @plan.empty ? @exchange(@action) : null
     if @plan.empty && !@ack.ok => done "failed"
-    if @plan.empty [ continue { turns: @turns, cost: @reply.cost, blanks: @plan.blanks } ]
-    let @committed = @checkpoint(@reply, @cfg.timeout, @services)
+    if @plan.empty [ continue { turns: @turns, cost: @bill.balance.cost_usd, blanks: @plan.blanks } ]
+    let @committed = @checkpoint(@reply, @cfg.timeout, @services, @charge)
     if @turnRoute(@plan.more, false, false, false) == "stop" => done "replied"
     continue { turns: @turns, cost: @committed.cost, blanks: 0 }
   ]
