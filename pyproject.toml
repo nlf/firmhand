@@ -29,7 +29,7 @@ requires-python = ">=3.10"
 dependencies = [
     "prompt_toolkit>=3.0.43",
     "rich>=13.7",
-    "anthropic>=1.13,<2",
+    "anthropic>=1.13,<3",
     "pillow>=12.3",
 ]
 
