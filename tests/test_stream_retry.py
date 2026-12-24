@@ -554,3 +554,43 @@ def test_stream_rollback_keeps_first_prefix_and_later_submissions(client):
     assert "bad prefix 2" in str(first) and "bad prefix" not in str(restored)
     for text in ("accepted prefix", "context 1", "context 2", "new follow-up", "queued follow-up"):
         assert str(restored).count(text) == 1
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.ANTHROPIC])
+def test_stream_protected_ids_survive_new_turns_edits_and_restart(client, provider, monkeypatch):
+    call = fakes.call("mlld", 1, source="show 1")
+    key = call["call_id"]
+    client.cfg.update(max_turns=1)
+    client.script = [{"status": "completed", "output": [call]}]
+
+    def protected(*args):
+        return dict(status="ok", denials=[], security={"labels": [".secret:local"]})
+
+    monkeypatch.setattr(client, "_run_mlld", protected)
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert "[withheld: secret]" in str(fakes.transcript(client.h))
+    adapter = providers.PROVIDERS[provider]()
+    replacement = adapter.tool_result(key, "replaced private result")
+    public = adapter.tool_result("other", "public result")
+    masked = adapter.tool_result(key, "[withheld: secret]")
+    pure = stream.History.pure
+
+    def check(self, module, function, **args):
+        assert "replaced private result" not in str(args)
+        return pure(self, module, function, **args)
+
+    monkeypatch.setattr(stream.History, "pure", check)
+    agent.write_json(client.h / "transcript.json", {"items": [replacement, public]})
+    client.load_transcript_if_edited()
+    assert client.items == [masked, public]
+    # A restart can see the file changed offline, before any merge callback runs.
+    fresh = stream.StreamingClient(client.h)
+    assert fresh.start()
+    assert fresh.items == [masked, public]
+    monkeypatch.setattr(fresh.provider, "send", client.provider.send)
+    monkeypatch.setattr(fresh, "_run_mlld", lambda *args: dict(status="ok", denials=[], security={}))
+    client.script = [{"status": "completed", "output": [call]}, "done"]
+    assert fresh.run_turn() == ("replied", "done")
+    assert "replaced private result" not in str(client.sends)
+    results = [a["item"]["output"] for a, _ in client.actions if a["op"] == "result"]
+    assert results == ["[withheld: secret]"] * 2

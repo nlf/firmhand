@@ -16,6 +16,32 @@ class HistoryError(Exception):
     pass
 
 
+def redact_results(items, withheld):
+    # Mask provider-shaped replacements before crossing the RPC boundary, not just at presentation time.
+    if not withheld:
+        return list(items)
+    marker = "[withheld: secret]"
+
+    def hidden(key):
+        return isinstance(key, str) and key in withheld
+
+    def clean_block(block):
+        if isinstance(block, dict) and block.get("type") == "tool_result" and hidden(block.get("tool_use_id")):
+            return {**block, "content": marker}
+        return block
+
+    def clean(row):
+        if row.get("type") == "function_call_output" and hidden(row.get("call_id")):
+            return {**row, "output": marker}
+        if row.get("role") == "tool" and hidden(row.get("tool_call_id")):
+            return {**row, "content": marker}
+        if row.get("role") == "user" and isinstance(row.get("content"), list):
+            return {**row, "content": [clean_block(block) for block in row["content"]]}
+        return row
+
+    return [clean(item) for item in items]
+
+
 class History:
     def __init__(self, binary, directory, *, session=None):
         self.directory = directory
@@ -130,13 +156,7 @@ class History:
         return item, event
 
     def redact(self, items):
-        # An external edit can restore the original text of a previously withheld call.
-        return [
-            {**item, "output": "[withheld: secret]"}
-            if (item.get("type") == "function_call_output" and isinstance(item.get("call_id"), str)
-                and item["call_id"] in self.withheld) else item
-            for item in items
-        ]
+        return redact_results(items, self.withheld)
 
     @staticmethod
     def validate_edit(event, plan):

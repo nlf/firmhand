@@ -14,7 +14,7 @@ from firmhand.runtime import agent, auth, mlldlive, progress, providers
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
 from .driver import Driver, host_call, native_context, status_facts, supports_host_modules, tool_timeout
-from .history import History, HistoryError
+from .history import History, HistoryError, redact_results
 
 STREAM_MODULE = "@firmhand/stream"
 STREAM_FUNCTIONS = {"exchange": ["action"]}
@@ -28,7 +28,10 @@ def interpreter():
 
 
 class StreamingClient(agent.StreamHost):
-    rollback = None
+    def __init__(self, root=agent.H):
+        super().__init__(root)
+        self.withheld = set()
+        self.rollback = None
 
     def context(self, cwd, **options):
         with pinned_project(AGENT_DIR):
@@ -36,6 +39,11 @@ class StreamingClient(agent.StreamHost):
 
     def load_state(self):
         resumed = super().load_state()
+        keys = self.meta.get("stream_withheld", [])
+        if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+            raise HistoryError("Invalid protected tool IDs")
+        self.withheld.update(keys)
+        self.items = redact_results(self.items, self.withheld)
         self.rollback = None
         if self.edited_pending:
             saved = agent.read_json(self.state_dir / "transcript.last_good.json", {})
@@ -43,10 +51,15 @@ class StreamingClient(agent.StreamHost):
             if self.rollback is not None and not (isinstance(self.rollback, list)
                                                   and all(isinstance(i, dict) for i in self.rollback)):
                 raise HistoryError("Invalid streaming transcript fallback")
+            if self.rollback is not None:
+                self.rollback = redact_results(self.rollback, self.withheld)
             self.rollback_at = self.saved_len
         return resumed
 
     def save_transcript(self, good=True):
+        if self.withheld:
+            self.meta["stream_withheld"] = sorted(self.withheld)
+            self.items = redact_results(self.items, self.withheld)
         super().save_transcript(good)
         if not self.edited_pending:
             self.rollback = None
@@ -69,6 +82,7 @@ class StreamingClient(agent.StreamHost):
             # no-effects planner for an actual change, using the same pinned modules as the turn.
             pin = pinned_project(AGENT_DIR) if project() == AGENT_DIR else contextlib.nullcontext()
             with pin, contextlib.closing(History(interpreter(), project())) as edits:
+                edits.withheld = self.withheld
                 fallback = self.edited_pending and self.rollback is not None
                 state = dict(edited=self.edited_pending, pending=False, fallback=fallback)
                 edited, plan = edits.merge_edit(before, items, tail, tokens, when, state=state, transfer=False)
@@ -84,6 +98,7 @@ class StreamingClient(agent.StreamHost):
 
     def run_turn(self, interactive=False):
         with pinned_project(AGENT_DIR), contextlib.closing(History(interpreter(), project())) as planner:
+            planner.withheld = self.withheld
             return StreamTurn(self, planner).run()
 
 
