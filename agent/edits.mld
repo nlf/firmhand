@@ -113,6 +113,23 @@ exe @pairCalls(items, text) = [
   => @gaps
 ]
 
+>> Message APIs need results immediately after their assistant, even before already answered siblings.
+>> Chat (including Copilot) needs one message per call; Messages groups all missing blocks into one.
+exe @pairMessages(items, text, anthropic) = [
+  let @have = @items.map(@item.results).flat()
+  let @groups = for @row in @items if @row.calls.length [
+    let @at = @mx.for.index + 1
+    let @ids = @row.calls.filter(!@have.includes(@item))
+    if !@ids.length [ => [] ]
+    if @anthropic [
+      let @blocks = @ids.map({ type: "tool_result", tool_use_id: @item, content: @text, is_error: true })
+      => [{ at: @at, count: @ids.length, item: { role: "user", content: @blocks } }]
+    ]
+    => @ids.map({ at: @at, item: { role: "tool", tool_call_id: @item, content: @text } })
+  ]
+  => @groups.flat()
+]
+
 >> The live request and the tape can be out of sync. Acceptance confirms an edit, but only a checkpoint
 >> consumes the pending replacement. The host owns the redacted fallback buffer, including an empty one.
 exe @editTransition(event, state, facts) = [
@@ -142,4 +159,4 @@ exe @editTransition(event, state, facts) = [
   bail "Unknown transcript edit transition"
 ]
 
-export { @mergeEdit, @pairCalls, @editTransition }
+export { @mergeEdit, @pairCalls, @pairMessages, @editTransition }

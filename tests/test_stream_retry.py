@@ -594,3 +594,37 @@ def test_stream_protected_ids_survive_new_turns_edits_and_restart(client, provid
     assert "replaced private result" not in str(client.sends)
     results = [a["item"]["output"] for a, _ in client.actions if a["op"] == "result"]
     assert results == ["[withheld: secret]"] * 2
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
+def test_stream_pair_repair_only_sends_identifiers_and_preserves_order(client, provider, monkeypatch):
+    adapter = client.provider = providers.PROVIDERS[provider]()
+    ids = ["first", "answered", "third"]
+    if provider == providers.RESPONSES:
+        messages = [{"type": "function_call", "call_id": k, "arguments": "private arguments"} for k in ids]
+    elif provider == providers.ANTHROPIC:
+        blocks = [{"type": "tool_use", "id": k, "input": {"source": "private arguments"}} for k in ids]
+        messages = [{"role": "assistant", "content": blocks}]
+    else:
+        calls = [{"id": k, "function": {"arguments": "private arguments"}} for k in ids]
+        messages = [{"role": "assistant", "tool_calls": calls}]
+    client.items = [{"role": "user", "content": "private prompt"}, *messages,
+                    adapter.tool_result("answered", "private result"),
+                    {"role": "user", "content": "private follow-up"}]
+    expected = list(client.items)
+    assert adapter.pair_calls(expected, agent.NO_RESULT) == 2
+    plans = []
+    pure = stream.History.pure
+
+    def check(self, module, function, **args):
+        assert "private" not in str(args)
+        plans.append((module, function))
+        return pure(self, module, function, **args)
+
+    monkeypatch.setattr(stream.History, "pure", check)
+    monkeypatch.setattr(adapter, "pair_calls", lambda *_: pytest.fail("used legacy repair"))
+    assert client.repair_tool_pairs() == 2
+    assert client.items == expected == fakes.transcript(client.h)
+    assert plans and plans[0][0] == "edits.mld"
+    assert client.repair_tool_pairs() == 0
+    assert not adapter.open_calls(client.items)

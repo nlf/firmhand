@@ -76,13 +76,32 @@ class StreamingClient(agent.StreamHost):
         if self.edited_pending and self.rollback is not None and len(self.items) > self.rollback_at:
             self.save_transcript()
 
+    @contextlib.contextmanager
+    def edit_planner(self):
+        # The streaming interpreter may be waiting for this very callback. Use a private no-effects
+        # planner over the same pinned modules, and never send the fallback through the exchange.
+        pin = pinned_project(AGENT_DIR) if project() == AGENT_DIR else contextlib.nullcontext()
+        with pin, contextlib.closing(History(interpreter(), project())) as edits:
+            edits.withheld = self.withheld
+            yield edits
+
+    def repair_tool_pairs(self):
+        def pair(items, text):
+            if not items:
+                return 0
+            with self.edit_planner() as edits:
+                before = len(items)
+                count = edits.pair_calls(items, text, self.provider.name)
+                if self.edited_pending and self.rollback is not None:
+                    # Insertions in the working prefix are not new submissions to the fallback.
+                    self.rollback_at += len(items) - before
+                return count
+
+        return super().repair_tool_pairs(pair)
+
     def load_transcript_if_edited(self, when="before the call"):
         def merge(before, items, tail, tokens, when):
-            # The streaming interpreter may be waiting for this very callback. Only start a private
-            # no-effects planner for an actual change, using the same pinned modules as the turn.
-            pin = pinned_project(AGENT_DIR) if project() == AGENT_DIR else contextlib.nullcontext()
-            with pin, contextlib.closing(History(interpreter(), project())) as edits:
-                edits.withheld = self.withheld
+            with self.edit_planner() as edits:
                 fallback = self.edited_pending and self.rollback is not None
                 state = dict(edited=self.edited_pending, pending=False, fallback=fallback)
                 edited, plan = edits.merge_edit(before, items, tail, tokens, when, state=state, transfer=False)
