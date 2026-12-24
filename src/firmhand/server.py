@@ -38,6 +38,7 @@ from typing import Any
 from firmhand import (__version__, attachments, connections, export, mcp, modelicons, session, ui, usercommands,
                       workbench)
 from firmhand.control import IMAGES_MAX, ControlError, Controller, history
+from firmhand.host.transfer import Confirmation
 from firmhand.html_preview import HTML_FILES, HTMLPreviews
 from firmhand.runtime import auth, providers
 from firmhand.runtime.agent import plan_signs
@@ -1213,8 +1214,12 @@ class Handler(BaseHTTPRequestHandler):
                 mode = data.get("mode", "steer")
                 if mode not in ("steer", "queue"):
                     raise ApiError(400, "Message mode must be steer or queue.")
-                return {"result": c.send(hub.expand(c, str(data.get("text") or "")),
-                                         images[:IMAGES_MAX], mode=mode)}
+                try:
+                    result = c.send(hub.expand(c, str(data.get("text") or "")), images[:IMAGES_MAX], mode=mode,
+                                    confirmation=data.get("confirm_transfer"))
+                except Confirmation as exc:
+                    raise ApiError(409, str(exc), "confirm_transfer", challenge=exc.challenge) from None
+                return {"result": result}
             if action == "shell":
                 return c.shell(str(data.get("command") or ""), share=data.get("share") is not False)
             if action == "revert-files":

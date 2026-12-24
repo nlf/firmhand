@@ -1163,3 +1163,32 @@ def test_web_e2e_the_opening_animation_ends_as_the_sidebar_logo_and_plays_once_p
         httpd.shutdown()
         httpd.server_close()
         srv.close()
+
+
+def test_web_transfer_cancel_keeps_draft_and_confirmation_sends_once(tmp_path, isolated_home, chrome_page):
+    first, second = FakeResponses([[say("Initial reply")]]), FakeResponses([[say("Transferred reply")]])
+    httpd = _serve_page(tmp_path, first, chrome_page)
+    hub = httpd.RequestHandlerClass.hub
+    try:
+        ctl = hub.create(tmp_path)
+        ctl.send("first request")
+        ctl.worker.join(10)
+        ctl.agent.cfg["api_base"] = second.url
+        chrome_page.eval(f"void openSession({ctl.dir.name!r})")
+        chrome_page.wait_for(f"view.session === {ctl.dir.name!r} && Boolean(view.stream)")
+        _type(chrome_page, "another request")
+        chrome_page.eval("void send()")
+        chrome_page.wait_for("document.querySelector('#dialog')?.textContent.includes('Transfer and send')")
+        chrome_page.eval("document.querySelector('#dialog .row button').click()")
+        chrome_page.wait_for("!view.sending && input.value === 'another request'")
+        assert not second.requests
+        chrome_page.eval("void send()")
+        chrome_page.wait_for("document.querySelector('#dialog')?.textContent.includes('Transfer and send')")
+        chrome_page.eval("document.querySelector('#dialog .row button.ink').click()")
+        chrome_page.wait_for("log.textContent.includes('Transferred reply')")
+        assert len(second.requests) == 1
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        first.close()
+        second.close()

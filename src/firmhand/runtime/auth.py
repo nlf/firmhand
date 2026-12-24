@@ -493,7 +493,20 @@ def google_problem() -> str | None:
     return None if google_credentials_file() else GOOGLE_LOGIN
 
 
-def google_token(force_refresh: bool = False) -> str:
+def google_source(token: str | None = None) -> str:
+    """Bind cached credentials to the ADC file rather than the short-lived access token."""
+    if token is not None:
+        with _google_lock:
+            if token != getattr(_google.get("credentials"), "token", None) or not _google.get("source"):
+                raise NeedLogin("The Google account changed.")
+            return _google["source"]
+    source = google_credentials_file()
+    if not source:
+        raise NeedLogin(GOOGLE_LOGIN)
+    return hashlib.sha256(source.read_bytes()).hexdigest()
+
+
+def google_token(force_refresh: bool = False, *, bind_source: bool = False) -> str:
     """An access token from the Google sign-in, refreshed when it is about to expire (they last an hour) or when
     *force_refresh* (the service refused the last one). NeedLogin when there is none to use; AuthError when Google
     could not be reached, which is worth retrying."""
@@ -505,10 +518,13 @@ def google_token(force_refresh: bool = False) -> str:
         raise NeedLogin(GOOGLE_INSTALL) from None
     with _google_lock:
         try:
+            source = google_source() if bind_source else None
             creds = _google.get("credentials")
-            if creds is None:
+            if creds is None or (bind_source and source != _google.get("source")):
                 creds, _ = google.auth.default(scopes=list(GOOGLE_SCOPES))
-                _google["credentials"] = creds
+                if bind_source and source != google_source():
+                    raise NeedLogin("The Google account changed.")
+                _google.update(credentials=creds, source=source)
             if force_refresh or not creds.valid or not creds.token:
                 creds.refresh(google.auth.transport.requests.Request())
         except google.auth.exceptions.DefaultCredentialsError:

@@ -78,25 +78,33 @@ class Suggestions:
         if self.stop:
             self.stop.set()
 
-    def request(self, turn: str, cfg: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any]:
+    def cached(self, turn: str) -> dict[str, Any]:
+        with self.lock:
+            if self.saved.get("turn") == turn:
+                return dict(self.saved)
+            return {"turn": turn, "status": "disabled", "text": ""}
+
+    def request(self, turn: str, cfg: dict[str, Any], entries: list[dict[str, Any]],
+                *, expected=None) -> dict[str, Any]:
         with self.lock:
             if self.saved.get("turn") == turn:
                 return dict(self.saved)
             self._cancel()
             self.save({"turn": turn, "status": "pending", "text": ""})
             stop = self.stop = threading.Event()
-            threading.Thread(target=self.work, args=(turn, dict(cfg), context(entries), stop),
+            threading.Thread(target=self.work, args=(turn, dict(cfg), context(entries), stop, expected),
                              name="firmhand-suggestion", daemon=True).start()
             return dict(self.saved)
 
-    def work(self, turn: str, cfg: dict[str, Any], text: str, stop: threading.Event) -> None:
+    def work(self, turn: str, cfg: dict[str, Any], text: str, stop: threading.Event, expected) -> None:
         reply, status = "", "empty"
         timer = threading.Timer(TIMEOUT_S, lambda: self.expire(stop))
         timer.daemon = True
         timer.start()
         try:
             cfg.update(max_output_tokens=512, request_extra={})
-            reply = clean(auxiliary(cfg, PROMPT, text, stop))
+            guard = {"expected": expected} if expected else {}
+            reply = clean(auxiliary(cfg, PROMPT, text, stop, **guard))
             status = "ready" if reply else "empty"
         except Exception:  # noqa: BLE001 -- a suggestion is optional; do not expose service details in the composer
             status = "failed"

@@ -1571,6 +1571,9 @@ class StreamHost(SessionHost):
             self.save_transcript()
             self.save_meta()  # A context-only save must not look like an offline edit on restart.
 
+    def before_submit(self) -> None:
+        """Host checks that require the session lock and the latest working transcript."""
+
     def submit(self, text: str, images: list[dict[str, Any]] | None = None, clear_cancel: bool = True,
                on_cancel: Callable[[], None] | None = None) -> tuple[str, str]:
         """Interactive: add the person's message (and any images) and run one turn. Returns (status, summary or reply
@@ -1583,6 +1586,7 @@ class StreamHost(SessionHost):
                     self.reset_cancel()
                 self._check_cancel()
                 self.load_transcript_if_edited(when="between turns")    # e.g. edited by the person with /context
+                self.before_submit()
                 self.flush_notes()
                 self.items.append(self.provider.user([{"type": "input_text", "text": text}, *(images or [])]))
                 self.journal("user", text=text, images=len(images or []))

@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from firmhand import attachments, export, hooks, inputs, session, ui
-from firmhand.runtime import imagefiles
 from firmhand.host.history import HistoryError
 from firmhand.host.stream import StreamingClient
+from firmhand.runtime import auth, imagefiles
 from firmhand.runtime.agent import Cancelled, SessionBusy, image_part
 from firmhand.snapshots import SnapshotError, Snapshots
 from firmhand.suggestions import Suggestions
@@ -345,7 +345,12 @@ class Controller:
                 return {"turn": turn, "status": "cancelled", "text": ""}
             if self.closed or self.busy or self.elsewhere or self.agent.cfg.get("next_question") is not True:
                 return {"turn": turn, "status": "disabled", "text": ""}
-            return self.suggestions.request(turn, self.agent.cfg, history(self.dir))
+            # The journal can include messages removed from the transferred transcript.
+            meta = self.agent.meta
+            if meta.get("stream_transferred") or not meta.get("stream_account"):
+                return self.suggestions.cached(turn)
+            expected = meta["session_id"], meta["stream_account"]
+            return self.suggestions.request(turn, self.agent.cfg, history(self.dir), expected=expected)
 
     def publish_suggestion(self, result: dict[str, Any]) -> None:
         with self.lock:
@@ -496,7 +501,8 @@ class Controller:
         threading.Thread(target=read, name="firmhand-tail", daemon=True).start()
 
     # ---- turns ---------------------------------------------------------------------------------------------------- #
-    def send(self, text: str, images: list[tuple[str, bytes]] | None = None, mode: str = "steer") -> str:
+    def send(self, text: str, images: list[tuple[str, bytes]] | None = None, mode: str = "steer",
+             *, confirmation: str | None = None) -> str:
         """Start a turn, steer the running one, or defer a separate turn until it finishes.
         Returns "started" or "queued". Raises ControlError when there is nothing to sign a request with."""
         if mode not in ("steer", "queue"):
@@ -507,6 +513,8 @@ class Controller:
         text = text or "(see the image)"
         with self.lock:
             if self.busy:
+                if confirmation is not None:
+                    raise ControlError("The session is already busy. Your message was not sent.")
                 parts = [image_part(data) for _, data in images or []]
                 attachments = [{"name": name, "picture": export.store_image(self.dir / ".state" / "queue", data).name}
                                for name, data in images or []]
@@ -525,6 +533,10 @@ class Controller:
             problem = session.credentials_problem(self.agent.cfg)
             if problem:
                 raise ControlError(problem)
+            try:
+                self.agent.destination.authorize(self.agent, confirmation)
+            except auth.AuthError as exc:
+                raise ControlError(str(exc)) from None
             self.invalidate_suggestion()
             self.agent.reset_cancel()
             self.stopping = False
@@ -577,7 +589,10 @@ class Controller:
 
     def name(self) -> None:
         """The session's name, from its first exchange, when the person has not given it one."""
-        title = session.auto_title(self.dir)
+        meta = self.agent.meta
+        if meta.get("stream_transferred") or not meta.get("stream_account"):
+            return
+        title = session.auto_title(self.dir, expected=(meta["session_id"], meta["stream_account"]))
         if title:
             self.emit({"type": "title", "title": title})
 

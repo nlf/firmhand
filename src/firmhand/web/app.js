@@ -4350,7 +4350,18 @@ async function send(mode = "steer") {
     view.sentPics = images.length ? images.map((i) => i.url) : null;
     const body = { mode, text: withFiles(text, files), images: images.map(({ name, data }) => ({ name, data })) };
     const sentSession = view.session, sentState = view.state;
-    const { result } = await api(at("message"), body);
+    const path = at("message");
+    let result;
+    try {
+      ({ result } = await api(path, body));
+    } catch (err) {
+      if (err.code !== "confirm_transfer" || !err.challenge) throw err;
+      if (view.session !== sentSession) return;
+      const ok = await confirmDialog("Transfer this conversation?", err.message, "Transfer and send");
+      if (view.session !== sentSession) return;
+      if (!ok) { view.sentPics = null; giveBack(); return; }
+      ({ result } = await api(path, { ...body, confirm_transfer: err.challenge }));
+    }
     if (view.session !== sentSession) return;
     if (result === "queued") {
       view.sentPics = null;

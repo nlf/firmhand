@@ -1466,7 +1466,7 @@ def live_check(store, preset, model, effort, task):
         return rc, run.host.meta, run.host.items, events
 
 
-def auxiliary(config, prompt, text, cancelled=None):
+def auxiliary(config, prompt, text, cancelled=None, *, expected=None):
     """One private UI inference. Never open a conversation, workspace, hook, or tape."""
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
     if not binary or (cancelled and cancelled.is_set()):
@@ -1487,6 +1487,10 @@ def auxiliary(config, prompt, text, cancelled=None):
         worker.cancelled = cancelled
         try:
             link.pin()
+            if expected:
+                from .transfer import matches_auxiliary
+                if not matches_auxiliary(link, expected):
+                    return ""
             worker.account = link.identity
             status, answer = worker.run_driver()
             if status != "done":

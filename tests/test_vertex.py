@@ -220,3 +220,15 @@ def test_the_models_of_a_vertex_connection_are_typed_in_and_a_missing_sign_in_is
     sign_in(google_home)
     with pytest.raises(connections.DiscoveryGuidance, match="enter a model ID"):
         ui._fetch_models({**cfg, "provider": providers.CHAT})
+
+
+def test_stream_google_pin_tracks_source_not_short_lived_access(google_home, monkeypatch):
+    sign_in(google_home)
+    _, _, asked = fake_google(monkeypatch)
+    first = auth.google_source()
+    assert auth.google_source(auth.google_token(bind_source=True)) == first
+    assert auth.google_source(auth.google_token(force_refresh=True, bind_source=True)) == first
+    assert len(asked) == 1
+    auth.google_credentials_file().write_text('{"project_id":"other"}')
+    assert auth.google_source(auth.google_token(bind_source=True)) != first
+    assert len(asked) == 2

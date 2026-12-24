@@ -1689,6 +1689,8 @@ class Copilot(Chat):
         body = {"model": cfg["model"], "prompt": agent.prompt, "items": imagefiles.outgoing(agent, self.name),
                 "tools": agent.tools, "effort": cfg.get("reasoning_effort")}
         agent.sending(body, "items")
+        if getattr(self, "expected_login", None):
+            body = {**body, "expected_login": self.expected_login}
         agent._last_transport = "copilot-sdk"
         agent._resp = self.bridge
 

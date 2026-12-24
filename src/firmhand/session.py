@@ -786,7 +786,7 @@ def auto_titles() -> bool:
     return load_settings().get("session_titles", "auto") != "off"
 
 
-def auto_title(d: Path) -> str | None:
+def auto_title(d: Path, *, expected=None) -> str | None:
     """Name a session after its first exchange, with one small call to its own model, and keep the name. Nothing is
     done when the person named it already, or when the call fails: the first line of their message stays the name.
     The model of the session never sees this call, and its tokens are not in the session's cost."""
@@ -802,7 +802,7 @@ def auto_title(d: Path) -> str | None:
     cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
     text = f"The person wrote:\n{asked[:2000]}" + (f"\n\nThe reply began:\n{said[:1000]}" if said else "")
     try:
-        reply = auxiliary(cfg, TITLE_PROMPT, text)
+        reply = auxiliary(cfg, TITLE_PROMPT, text, expected=expected)
     except Exception:  # noqa: BLE001 -- a name is a nicety: any failure leaves the session as it was
         return None
     title = clean_title(reply)

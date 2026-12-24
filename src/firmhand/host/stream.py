@@ -15,6 +15,7 @@ from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
 from .driver import Driver, host_call, native_context, status_facts, supports_host_modules, tool_timeout
 from .history import History, HistoryError, redact_results
+from .transfer import Destination
 
 STREAM_MODULE = "@firmhand/stream"
 STREAM_FUNCTIONS = {"exchange": ["action"]}
@@ -30,9 +31,33 @@ def interpreter():
 class StreamingClient(agent.StreamHost):
     def __init__(self, root=agent.H):
         super().__init__(root)
+        self.destination = Destination()
         self.withheld = set()
         self.rollback = None
         self.offline_notice = None
+
+    def before_submit(self):
+        if not self.destination.prepared:
+            self.destination.authorize(self, None)
+        self.destination.commit(self)
+
+    def credentials(self, force_refresh=False):
+        if self.cfg.get("auth") == "google":
+            current = auth.google_token(force_refresh, bind_source=True), "google"
+        else:
+            current = super().credentials(force_refresh)
+        self.destination.check(self, current)
+        return current
+
+    def transfer_context(self):
+        with self.edit_planner() as edits:
+            plan = edits.pure("resume.mld", "resumePlan", selection=None, current={}, requested=None,
+                              transfer=True, unfinished=False, saved=self.edited_pending)
+        if plan["edit"]["rollback"] != "clear":
+            raise HistoryError("Cannot transfer transcript fallback")
+        self.rollback = self._last_wire = None
+        self.edited_pending = False
+        self.save_transcript()
 
     def context(self, cwd, **options):
         with pinned_project(AGENT_DIR):
@@ -171,6 +196,8 @@ class StreamingClient(agent.StreamHost):
         super().load_transcript_if_edited(when, merge=merge, raw=raw)
 
     def run_turn(self, interactive=False):
+        if not self.destination.tag:
+            self.before_submit()
         with pinned_project(AGENT_DIR), contextlib.closing(History(interpreter(), project())) as planner:
             planner.withheld = self.withheld
             return StreamTurn(self, planner).run()

@@ -171,6 +171,7 @@ def recovery(client):
 
 
 def pending_edit(client):
+    client.before_submit()
     client.items.append({"role": "user", "content": "original"})
     client.save_transcript(good=True)
     client.items[-1] = {"role": "user", "content": "rejected edit"}
@@ -179,7 +180,6 @@ def pending_edit(client):
 
 
 def test_sse_validation_restores_an_edit_without_a_retry(client, monkeypatch):
-    pending_edit(client)
     send_sse = fakes.send_sse
     srv = fakes.FakeResponses([[], [say("done")]])
 
@@ -192,6 +192,7 @@ def test_sse_validation_restores_an_edit_without_a_retry(client, monkeypatch):
     monkeypatch.setattr(fakes, "send_sse", reject_first)
     monkeypatch.delattr(client.provider, "send")
     client.cfg.update(api_base=srv.url)
+    pending_edit(client)
     try:
         assert client.run_turn() == ("replied", "done")
     finally:
@@ -212,9 +213,11 @@ def test_repairs_keep_provider_echoes_in_diagnostics_only(client, status, kind, 
     if kind == "transcript_revert":
         pending_edit(client)
     elif kind == "image_strip":
+        client.before_submit()
         image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
         client.items.append({"role": "user", "content": [image]})
     else:
+        client.before_submit()
         client.items.append({"type": "reasoning", "encrypted_content": "prior"})
     diagnostic = "messages[1].content: invalid type" if kind == "transcript_revert" else "invalid image or reasoning"
     body = diagnostic + ": echoed-private-content"
@@ -250,6 +253,7 @@ def test_recovery_never_reissues_an_unchanged_request(client, message, expected)
 
 
 def test_unpaired_tool_repaired_without_reexecuting_it(client):
+    client.before_submit()
     client.items.append({"type": "function_call", "call_id": "lost", "arguments": "{}", "name": "mlld"})
     client.script = [providers.HTTPStatusError(400, "No tool output found for function call"), "done"]
     assert client.run_turn()[0] == "replied"
@@ -259,6 +263,7 @@ def test_unpaired_tool_repaired_without_reexecuting_it(client):
 
 
 def test_only_one_matching_repair_runs_per_failure(client):
+    client.before_submit()
     client.items.append({"type": "reasoning", "encrypted_content": "prior"})
     image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
     client.items.append({"role": "user", "content": [image]})
@@ -460,6 +465,7 @@ def test_stream_dispatch_stops_at_workspace_boundary(client, monkeypatch, fault)
 
 
 def test_stream_mid_turn_edit_uses_native_merge_and_keeps_tool_result(client, monkeypatch):
+    client.before_submit()
     def legacy(*args):
         pytest.fail("stream edits must use the shared mlld merger")
 
@@ -510,6 +516,7 @@ def test_stream_between_turn_edit_preserves_provider_shape(client, provider, mon
 
 
 def test_stream_rejected_mid_turn_edit_retains_completed_batch_after_restart(client, monkeypatch):
+    client.before_submit()
     client.items = [{"role": "user", "content": "accepted prefix"}]
     client.save_transcript()
     client.cfg.update(max_turns=1)
@@ -542,6 +549,7 @@ def test_stream_rejected_mid_turn_edit_retains_completed_batch_after_restart(cli
 
 
 def test_stream_rollback_keeps_first_prefix_and_later_submissions(client):
+    client.before_submit()
     client.items = [{"role": "user", "content": "accepted prefix"}]
     client.save_transcript()
     for number in (1, 2):
@@ -641,6 +649,7 @@ def resume_stream(client, monkeypatch):
 @pytest.mark.parametrize("wrapped", [True, False])
 @pytest.mark.parametrize("rejected", [True, False])
 def test_stream_offline_edit_is_pending_until_provider_accepts(client, monkeypatch, wrapped, rejected):
+    client.before_submit()
     original = [{"role": "user", "content": "accepted prefix"}]
     replacement = [{"role": "user", "content": "offline replacement"}]
     client.items = original
@@ -668,6 +677,7 @@ def test_stream_offline_edit_is_pending_until_provider_accepts(client, monkeypat
 
 
 def test_stream_second_offline_edit_keeps_first_rollback(client, monkeypatch):
+    client.before_submit()
     client.items = [{"role": "user", "content": "accepted prefix"}]
     client.save_transcript()
     client.save_meta()
@@ -687,6 +697,7 @@ def test_stream_second_offline_edit_keeps_first_rollback(client, monkeypatch):
 
 @pytest.mark.parametrize("invalid", [b'{', b'{"items": null}', b'[42]'])
 def test_stream_invalid_offline_edit_uses_previous_transcript(client, monkeypatch, invalid):
+    client.before_submit()
     client.items = [{"role": "user", "content": "accepted prefix"}]
     client.save_transcript()
     client.save_meta()
@@ -700,6 +711,7 @@ def test_stream_invalid_offline_edit_uses_previous_transcript(client, monkeypatc
 
 
 def test_stream_context_only_save_is_not_an_offline_edit(client, monkeypatch):
+    client.before_submit()
     client.items = [{"role": "user", "content": "accepted prefix"}]
     client.save_transcript()
     client.save_meta()
@@ -731,3 +743,43 @@ def test_stream_cut_requires_both_boundaries_without_sending_either_context(clie
     client.save_prefix(*prefix)
     assert not client.edited_pending and client.rollback is None
     assert agent.read_json(client.state_dir / "transcript.last_good.json", None) == {"items": []}
+
+
+def test_stream_transfer_checks_active_account_again_under_session_lock(client, monkeypatch):
+    from firmhand.host.transfer import Confirmation
+
+    client.cfg.update(auth="chatgpt", api_base=providers.Responses.api_base)
+    state = {"active": "first", "accounts": {name: {"test": True} for name in ("first", "second", "third")}}
+    monkeypatch.setattr(auth.Store, "load", lambda self: state)
+    client.before_submit()
+    client.items = [{"role": "user", "content": "accepted prefix"}]
+    client.save_transcript()
+    client.save_meta()
+    agent.write_json(client.h / "transcript.json", [{"role": "user", "content": "replacement"}])
+    state["active"] = "second"
+    with pytest.raises(Confirmation) as request:
+        client.submit("next")
+    client.destination.authorize(client, request.value.challenge)
+    state["active"] = "third"
+    with pytest.raises(auth.NeedLogin, match="changed"):
+        client.submit("next")
+    assert not client.sends and not client.meta.get("stream_transferred")
+    assert "accepted prefix" in (client.state_dir / "transcript.last_good.json").read_text()
+    assert "next" not in (client.h / "transcript.json").read_text()
+
+
+def test_stream_gateway_account_switch_requires_confirmation_and_valid_file(client):
+    from firmhand.host.transfer import Confirmation
+
+    client.cfg.update(model="a-model", accounts={"a-": "first", "b-": "second"})
+    client.script = ["reply", "again"]
+    assert client.submit("first") == ("replied", "reply")
+    client.cfg.update(model="a-other")
+    assert client.submit("second") == ("replied", "again")
+    client.cfg.update(model="b-other")
+    with pytest.raises(Confirmation):
+        client.submit("third")
+    agent.write_json(client.h / "transcript.json", {"items": None})
+    with pytest.raises(auth.NeedLogin, match="Repair transcript"):
+        client.submit("third")
+    assert len(client.sends) == 2

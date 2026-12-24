@@ -545,3 +545,39 @@ def test_acp_uses_private_temp_when_shared_tmp_denied(tmp_path, monkeypatch):
         assert broker.path.is_socket()
     finally:
         broker.close()
+
+
+def test_account_change_requires_permission_and_cancel_invalidates_it(peers, tmp_path):
+    first, second = FakeResponses([[say("initial")]]), FakeResponses([[say("transferred")]])
+    try:
+        configure(first)
+        peer = peers()
+        peer.initialize()
+        sid = peer.new(tmp_path)
+        assert peer.response(peer.prompt(sid, "hello"))["result"]["stopReason"] == "end_turn"
+        cfg = session.sessions_dir() / sid / "config.json"
+        cfg.write_text(json.dumps({**json.loads(cfg.read_text()), "api_base": second.url}))
+        peer.request("session/load", {"sessionId": sid, "cwd": str(tmp_path), "mcpServers": []})
+
+        def answer(request, choice):
+            result = {"outcome": {"outcome": "selected", "optionId": choice}}
+            reply = {"jsonrpc": "2.0", "id": request["id"], "result": result}
+            peer.proc.stdin.write((json.dumps(reply) + "\n").encode())
+            peer.proc.stdin.flush()
+
+        for choice in ("cancel", "interrupt", "transfer"):
+            rid = peer.prompt(sid, choice)
+            ask = peer.until(lambda m: m.get("method") == "session/request_permission")
+            assert second.url in ask["params"]["toolCall"]["title"]
+            assert not second.requests
+            if choice == "interrupt":
+                peer.send("session/cancel", {"sessionId": sid}, notification=True)
+                answer(ask, "transfer")
+            else:
+                answer(ask, choice)
+            expected = "end_turn" if choice == "transfer" else "cancelled"
+            assert peer.response(rid)["result"]["stopReason"] == expected
+        assert len(second.requests) == 1 and "initial" in str(second.requests[0])
+    finally:
+        first.close()
+        second.close()

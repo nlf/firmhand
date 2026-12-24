@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from firmhand import __version__, acp_mcp, control, mcp, session
+from firmhand.host.transfer import Confirmation
 from firmhand.runtime.agent import image_part
 
 MAX_BYTES = 16 * 1024 * 1024
@@ -88,6 +89,7 @@ class Conversation:
         self.ctl, self.broker, self.write = ctl, broker, write
         self.lock = threading.RLock()
         self.active = False
+        self.permission = None
         self.cancelled = False
         self.cancel_done = threading.Event()
         self.cancel_done.set()
@@ -144,7 +146,22 @@ class Conversation:
                 if self.status not in ("replied", "interrupted", "error"):
                     self.text("agent_message_chunk", event.get("summary", ""))
 
-    def prompt(self, rid: Any, blocks: Any, finish: Callable[[Any, dict], None]) -> None:
+    def permission_reply(self, msg: dict) -> None:
+        _, rid, blocks, finish, challenge = self.permission
+        self.permission = None
+        self.active = False
+        result = msg.get("result")
+        outcome = result.get("outcome") if isinstance(result, dict) else None
+        if ("error" in msg or not isinstance(outcome, dict) or outcome.get("outcome") != "selected"
+                or outcome.get("optionId") != "transfer"):
+            finish(rid, {"result": {"stopReason": "cancelled"}})
+            return
+        try:
+            self.prompt(rid, blocks, finish, confirmation=challenge)
+        except Exception:
+            finish(rid, {"error": {"code": -32000, "message": "Transfer not completed. Send the prompt again."}})
+
+    def prompt(self, rid: Any, blocks: Any, finish: Callable[[Any, dict], None], *, confirmation=None) -> None:
         text, images = content(blocks)
         with self.lock:
             if self.active:
@@ -153,7 +170,18 @@ class Conversation:
                 raise RpcError(-32000, "Authentication required. Run `firmhand login` in a terminal first.")
             self.active, self.cancelled, self.status, self.not_sent = True, False, "error", False
         try:
-            self.ctl.send(text, images)
+            self.ctl.send(text, images, confirmation=confirmation)
+        except Confirmation as exc:
+            # The read loop must stay available for cancellation and other conversations while the editor asks.
+            request = "transfer-" + uuid.uuid4().hex
+            self.permission = request, rid, blocks, finish, exc.challenge
+            self.write({"jsonrpc": "2.0", "id": request, "method": "session/request_permission", "params": {
+                "sessionId": self.ctl.dir.name,
+                "toolCall": {"toolCallId": request, "kind": "other", "title": str(exc), "status": "pending"},
+                "options": [{"optionId": "cancel", "name": "Cancel", "kind": "reject_once"},
+                            {"optionId": "transfer", "name": "Transfer and send", "kind": "allow_once"}],
+            }})
+            return
         except Exception:
             self.active = False
             raise
@@ -191,6 +219,9 @@ class Conversation:
     def cancel(self) -> None:
         with self.lock:
             if not self.active:
+                return
+            if self.permission:
+                self.permission_reply({})
                 return
             self.cancelled = True
             self.cancel_done.clear()
@@ -246,6 +277,13 @@ class Server:
             msg = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             self.write({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+            return
+        if (isinstance(msg, dict) and msg.get("jsonrpc") == "2.0" and "method" not in msg
+                and isinstance(msg.get("id"), str) and msg["id"].startswith("transfer-")):
+            for conv in self.sessions.values():
+                if conv.permission and conv.permission[0] == msg["id"]:
+                    conv.permission_reply(msg)
+                    break
             return
         if (not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str)
                 or ("id" in msg and type(msg["id"]) not in (int, str, type(None)))):

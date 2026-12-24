@@ -428,6 +428,14 @@ including for a bare array of items. Branch and rewind locate the selected messa
 changing either one. Only matching positions and counts go to the cut planner; the rollback buffer is not
 part of the streaming exchange.
 
+Web, desktop and ACP pin the provider, endpoint, gateway account and sign-in to a session-scoped
+fingerprint. A changed destination (including a replaced API key), or an older conversation without a pin,
+requires confirmation before the next submission. The web composer keeps a cancelled draft; ACP uses
+`session/request_permission` with one-time choices. Approval is bound to the destination and working file,
+checked again under the session lock. Only the current transcript transfers, never the rollback copy.
+Journal-based titles and suggestions cannot follow a transfer, since the journal can contain removed text.
+Switching models on the same account or refreshing a subscription token needs no confirmation.
+
 With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
 are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.
 After accepting a response, `stream-loop.mld` uses the same `dispatch.mld` batch loop as terminal and standalone.
