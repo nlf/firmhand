@@ -1,3 +1,4 @@
+import { @turnLimit } from "./usage.mld"
 import { @dispatch } from "./dispatch.mld"
 import { @images } from "./images.mld"
 import { @editTransition } from "./edits.mld"
@@ -128,8 +129,8 @@ exe @drive(start, harness, services) = [
     >> A retry consumes a request, not a completed turn. Cost follows the session across prompts.
     let @spent = @prior.turns ?? 0
     let @balance = @prior.balance ?? @start.balance
-    if @cfg.max_turns && @spent >= @cfg.max_turns => done { status: "stopped_max_turns" }
-    if @cfg.max_cost_usd && @balance.cost_usd >= @cfg.max_cost_usd => done { status: "stopped_max_cost" }
+    let @limit = @turnLimit(@cfg, @spent, @balance.cost_usd)
+    if @limit => done { status: @limit }
     >> A persistent chat or slow tool can outlive the access token acquired when this process started.
     let @canRenew = !@cfg.provider && !@cfg.auxiliary && !@prior.refreshed
     if @canRenew && @start.refresh_at != null [

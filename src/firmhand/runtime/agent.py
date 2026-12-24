@@ -636,6 +636,7 @@ class SessionHost:
         self.context_est: int | None = None # the estimated context after an edit, until a request reports usage
         self.structured_notes = False
         self.prompt_facts: dict | None = None
+        self.pending_turn: int | None = None
         self.notes: list[Any] = []          # harness notes queued for the next turn
         self.state_loaded = False           # start() has read the session's transcript and metadata
         self.meta: dict[str, Any] = {
@@ -687,7 +688,7 @@ class SessionHost:
             raise Cancelled()
 
     def journal(self, kind: str, **fields: Any) -> None:
-        rec = {"ts": round(now(), 3), "turn": self.meta["turn"], "kind": kind, **fields}
+        rec = {"ts": round(now(), 3), "turn": self.pending_turn or self.meta["turn"], "kind": kind, **fields}
         with open(self.log_dir / "journal.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
@@ -1374,7 +1375,7 @@ class StreamHost(SessionHost):
     def sending(self, body: dict[str, Any], key: str, cache_points: list[int] | None = None) -> None:
         """Called by the provider with the request exactly as it is about to go out; `key` names its item list, and
         `cache_points` the items sent with a prompt-cache breakpoint on their last block (Claude)."""
-        self._req = self.trace.request(body, key, self.meta["turn"], cache_points)
+        self._req = self.trace.request(body, key, self.pending_turn or self.meta["turn"], cache_points)
 
     def _outcome(self, ok: bool, **fields: Any) -> None:
         if self._req is not None:
@@ -1618,7 +1619,6 @@ class StreamHost(SessionHost):
         self.save_meta()
 
     def stage_stream(self):
-        m = self.meta
         self._check_cancel()
         self.load_transcript_if_edited()
         # Older histories and offline edits may still refer to local files. Freeze them before the first send.
@@ -1631,7 +1631,6 @@ class StreamHost(SessionHost):
             self.items.append(self.provider.user([{"type": "input_text", "text": text}, *images]))
             self.journal("user", text=text, queued=True, images=len(images))
             self.observe("delivered", text=text, images=images)
-        m["turn"] += 1
 
     def start_stream(self, progress):
         m = self.meta
@@ -1641,7 +1640,7 @@ class StreamHost(SessionHost):
                 self.append_note(note)
                 self.journal("progress_reminder", count=progress.sent)
                 self.save_transcript()
-        self.observe("model_call", turn=m["turn"])
+        self.observe("model_call", turn=self.pending_turn or m["turn"])
 
     def rejection_facts(self, exc):
         # Provider errors can quote private inputs. The planner receives only fixed diagnostic flags.
@@ -2061,6 +2060,7 @@ class Agent(StreamHost):
             if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
                 return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
             self.stage_stream()
+            m["turn"] += 1
             if not overflow_compacted:
                 self.compact_context()
             if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):

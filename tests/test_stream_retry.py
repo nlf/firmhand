@@ -232,6 +232,38 @@ def test_repairs_keep_provider_echoes_in_diagnostics_only(client, status, kind, 
     assert [e["error"] for e in journal if e["kind"] == kind] == [body]
 
 
+@pytest.mark.parametrize("outcome", ["success", "error", "cancel"])
+def test_repaired_request_only_charges_a_received_response(client, outcome):
+    client.cfg.update(max_turns=1)
+    pending_edit(client)
+    client.meta.update(turn=4, model_calls=4)
+    retry = {"success": "done", "error": providers.HTTPStatusError(403, "denied"), "cancel": agent.Cancelled()}
+    client.script = [providers.HTTPStatusError(400, "validation"), retry[outcome]]
+    if outcome == "cancel":
+        with pytest.raises(agent.Cancelled):
+            client.run_turn()
+        client.interrupted()
+    else:
+        assert client.run_turn()[0] == ("replied" if outcome == "success" else "error")
+    assert len(client.sends) == 2 and "original" in str(client.sends[-1])
+    assert [data["turn"] for kind, data in client.events if kind == "model_call"] == [5]
+    assert [a["op"] for a, _ in client.actions].count("stream") == 1
+    saved = json.loads((client.state_dir / "meta.json").read_text())
+    for counters in (client.meta, saved):
+        assert counters["turn"] == counters["model_calls"] == (5 if outcome == "success" else 4)
+    journal = [json.loads(line) for line in (client.log_dir / "journal.jsonl").read_text().splitlines()]
+    assert [e["turn"] for e in journal if e["kind"] == "transcript_revert"] == [5]
+
+
+def test_repair_cannot_reset_request_retry_budget(client):
+    pending_edit(client)
+    client.cfg.update(request_max_retries=1)
+    busy = providers.HTTPStatusError(503, "busy")
+    client.script = [busy, providers.HTTPStatusError(400, "validation"), busy, "unexpected"]
+    assert client.run_turn()[0] == "error"
+    assert len(client.waits) == 1 and len(client.sends) == 3 and client.meta["turn"] == 0
+
+
 def test_edit_is_reverted_before_stripping_or_retrying(client):
     pending_edit(client)
     client.script = [providers.HTTPStatusError(400, "invalid image and reasoning signature"), "done"]
@@ -259,6 +291,7 @@ def test_unpaired_tool_repaired_without_reexecuting_it(client):
     assert client.run_turn()[0] == "replied"
     assert recovery(client)[0]["repairs"] == ["pairs"]
     assert agent.NO_RESULT in str(client.sends[1]) and not client.waits
+    assert "had no result" in str(client.sends[1])
     assert not any(k == "tool_start" for k, _ in client.events)
 
 

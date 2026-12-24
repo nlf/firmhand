@@ -100,9 +100,14 @@ exe @requestStream(cfg, exchange) = [
     let @result = @exchange(@prior.action)
     if !@result.failure => done @result
     let @plan = @streamRetry(@cfg, @result.failure, @prior.state)
-    if !@plan => done @recover(@result, @exchange)
-    let @next = { op: "retry", serial: @result.serial, ...@plan.action }
-    continue { state: @plan.state, action: @next }
+    if @plan [
+      let @next = { op: "retry", serial: @result.serial, ...@plan.action }
+      continue { state: @plan.state, action: @next }
+    ]
+    let @ack = @recover(@result, @exchange)
+    if @ack.failed => done @ack
+    >> The repaired request still belongs to this turn, including its retry and refresh budgets.
+    continue { state: @prior.state, action: { op: "resume", serial: @result.serial } }
   ]
   => @reply
 ]

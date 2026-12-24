@@ -1,4 +1,5 @@
 import { @requestStream } from "./stream-retry.mld"
+import { @turnLimit } from "./usage.mld"
 import { @dispatch } from "./dispatch.mld"
 import { @completion } from "./response.mld"
 import { @statusLine, @turnRoute } from "./transcript.mld"
@@ -46,15 +47,11 @@ exe @streamTurn(cfg, services) = [
   let @exchange = @services.exchange
   let @result = loop(endless) [
     let @prior = @input ?? { turns: 0, blanks: 0, cost: @cfg.cost }
-    let @spent = @prior.turns
-    if @cfg.limit && @spent >= @cfg.limit => done "stopped_max_turns"
-    if @cfg.budget && @prior.cost >= @cfg.budget => done "stopped_max_cost"
-    let @turns = @spent + 1
+    let @limit = @turnLimit(@cfg, @prior.turns, @prior.cost)
+    if @limit => done @limit
     let @reply = @requestStream(@cfg, @exchange)
     if @reply.failed => done "failed"
-    if @reply.repaired [
-      continue { turns: @turns, cost: @reply.cost, blanks: @prior.blanks }
-    ]
+    let @turns = @prior.turns + 1
     let @plan = @completion(@reply.calls, @reply.incomplete, @reply.spoken, @prior.blanks)
     let @action = { op: "empty", count: @plan.blanks, retry: @plan.more }
     let @ack = @plan.empty ? @exchange(@action) : null

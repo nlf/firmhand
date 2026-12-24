@@ -385,7 +385,6 @@ class StreamTurn:
             error.retried_s = host._retry_waited
         else:
             error = host._gave_up(self.error, local=self.facts.get("local", False))
-        self.phase = "stream"
         notes = action.get("notes", {})
         if not isinstance(notes, dict):
             raise HistoryError("Invalid streaming recovery notes")
@@ -394,6 +393,7 @@ class StreamTurn:
             if note is not None and (not isinstance(note, str) or not note.startswith("[harness] ")):
                 raise HistoryError("Invalid streaming recovery note")
             if host.apply_stream_repair(kind, error, note):
+                self.phase = "resume"
                 return {"serial": self.serial, "repaired": kind}
         self.failure = host.stream_failure(status, error)
         return {"serial": self.serial, "failed": True}
@@ -418,6 +418,7 @@ class StreamTurn:
                 json.JSONDecodeError, *agent.NETWORK_ERRORS) as exc:
             return self.failed_attempt(exc)
         self.credentials = None
+        host.meta["turn"], host.pending_turn = host.pending_turn, None
         received = host.receive_stream(self.response)
         if isinstance(received, str):
             self.failure = "stopped_refusal", received
@@ -502,15 +503,20 @@ class StreamTurn:
             self.start = host.accept_stream(self.response, self.items, self.text, self.progress)
             self.index = 0
             return self.after_result()
-        if self.phase == "failed" and op in ("retry", "recover"):
+        if (self.phase == "failed" and op in ("retry", "recover")) or self.phase == op == "resume":
             if type(action.get("serial")) not in (int, float) or action["serial"] != self.serial:
                 raise HistoryError("Unexpected streaming attempt")
+            if op == "resume":
+                host.flush_notes()
+                return dict(self.attempt(), cost=host.meta["cost_usd"])
             receipt = self.retry(action) if op == "retry" else self.recover(action)
             return dict(receipt, cost=host.meta["cost_usd"])
         if op != self.phase or self.failure:
             raise HistoryError("Unexpected stream operation")
         if op == "stream":
             host.stage_stream()
+            # Recovery can save metadata before the provider accepts the request. Only traces need the next ID.
+            host.pending_turn = host.meta["turn"] + 1
             host.start_stream(self.progress)
             host._retry_waited = 0.0
             self.refreshed = self.force_refresh = False
@@ -539,7 +545,7 @@ class StreamTurn:
     def run(self):
         host = self.host
         cfg = host.cfg
-        payload = dict(limit=int(cfg.get("max_turns") or 0), budget=float(cfg.get("max_cost_usd") or 0),
+        payload = dict(max_turns=int(cfg.get("max_turns") or 0), max_cost_usd=float(cfg.get("max_cost_usd") or 0),
                        cost=host.meta["cost_usd"], timeout=cfg.get("bash_timeout_s"),
                        request_max_retries=host._retry_limit("request_max_retries"),
                        stream_max_retries=host._retry_limit("stream_max_retries"),
@@ -584,6 +590,7 @@ class StreamTurn:
             frame = req.wait(float("inf"), receive, lambda *_: host._check_cancel())
         finally:
             host.provider_post = None
+            host.pending_turn = None
         if "error" in frame or pending is not None:
             raise HistoryError("Streaming turn failed in mlld")
         status = json.loads(frame["result"]["output"])["status"]

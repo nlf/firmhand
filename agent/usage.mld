@@ -50,4 +50,11 @@ exe @account(previous, tokens, cfg, reply, balance, request) = [
   => { usage: { tokens: @tokens, totals: @totals, cost: @cost }, balance: @next, journal: @journal }
 ]
 
-export { @account, @rounded }
+>> Prompt limits count received responses, while cost spans the session.
+exe @turnLimit(cfg, spent, cost) = match [
+  @cfg.max_turns && @spent >= @cfg.max_turns => "stopped_max_turns"
+  @cfg.max_cost_usd && @cost >= @cfg.max_cost_usd => "stopped_max_cost"
+  * => null
+]
+
+export { @account, @rounded, @turnLimit }
