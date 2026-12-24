@@ -352,9 +352,12 @@ account tag and any redacted replacement and rollback snapshots, then saves befo
 continuation, the callback returns a context delta or replacement and any steering. For a chat follow-up, the
 host sends the context update separately with the next message so it can include edits made while waiting.
 
-For Anthropic tool batches, `warm.mld` can refresh a live five-minute cache while the workspace is busy.
-The exact provider request stays inside the interpreter. Only a non-streaming `max_tokens: 0` copy goes back
-to its original endpoint. `cache_keepalive_s` defaults to 240 seconds from request start (0 or null disables it);
+For Anthropic tool batches, `keepalive.mld` plans and bills refreshes of a live five-minute cache.
+Terminal and standalone keep the request in the interpreter and run `warm.mld` alongside the tool.
+Streaming hosts keep the request in memory, recheck the account at each timer tick that triggers a read,
+and use the same mlld policy and billing for native HTTP and SDK requests. The workspace never receives
+the request. Only a non-streaming `max_tokens: 0` copy goes back to the original endpoint.
+`cache_keepalive_s` defaults to 240 seconds from request start (0 or null disables it);
 `cache_keepalive_max` caps reads per command. Paid refreshes count toward session usage and `max_cost_usd`,
 not turns or context size. Refreshes stop on expiry, failure, a partial hit or exhausted savings. The tool has
 its own timeout; an in-flight native refresh has a separate one-second timeout. The result checkpoint includes

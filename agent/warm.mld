@@ -1,4 +1,4 @@
-import { @cachePlan, @refreshAllowed, @cacheCharge } from "./keepalive.mld"
+import { @cachePlan, @refreshAllowed, @cacheReceipt } from "./keepalive.mld"
 import { @refresh } from "./providers/transport.mld"
 
 >> Local to one interpreter. Never route the frozen request through a workspace callback or session record.
@@ -26,7 +26,7 @@ exe @age(start, now) = [ => @now.seconds - @start.seconds + (@now.nanos - @start
 exe @eligible(cache, timeout) = [
   if !@cache.plan [ => false ]
   let @elapsed = @age(@cache.started, @now.parseTime())
-  => @elapsed < 300 && @elapsed + @timeout >= @cache.plan.interval
+  => @elapsed < @cache.plan.expires && @elapsed + @timeout >= @cache.plan.interval
 ]
 
 exe @watch(cache, timeout) = [
@@ -36,7 +36,7 @@ exe @watch(cache, timeout) = [
     if @job.done || @state.stop => done @state
     let @clock = @now.parseTime()
     let @ageS = @age(@state.started, @clock)
-    if @ageS >= 300 || @age(@begin, @clock) >= @timeout => done @state
+    if @ageS >= @cache.plan.expires || @age(@begin, @clock) >= @timeout => done @state
     if !@refreshAllowed(@cache.plan, @state.bill.balance.cost_usd, @state.entries.length) => done @state
     if @ageS < @cache.plan.interval || @age(@begin, @clock) < 0.05 [
       let @tick = for parallel(2, 100ms) @i in [1, 2] => @i
@@ -44,15 +44,10 @@ exe @watch(cache, timeout) = [
     ]
     if @job.done => done @state
     let @sent = try @refresh(@cache.cfg, @cache.prefix)
-    let @value = @sent.value
-    let @charged = try @cacheCharge(@cache.cfg, @cache.plan, @state.bill, @value.tokens)
-    let @paid = @charged.value
-    let @failed = { kind: "cache_keepalive", ok: false, status: @value.status }
-    let @record = @paid.entry ?? @failed
-    let @entry = { ...@record, ts: @clock.seconds + @clock.nanos / 1000000000 }
-    let @off = !@paid && [400, 404, 422].includes(@value.status)
-    continue { started: @clock, bill: @paid ?? @state.bill, entries: [...@state.entries, @entry],
-               stop: !@entry.hit, off: @off }
+    let @receipt = @cacheReceipt(@cache.cfg, @cache.plan, @state.bill, @sent.value)
+    let @record = { ...@receipt.entry, ts: @clock.seconds + @clock.nanos / 1000000000 }
+    continue { started: @clock, bill: @receipt.entry.ok ? @receipt : @state.bill,
+               entries: [...@state.entries, @record], stop: @receipt.stop, off: @receipt.off }
   ]
   if !@result.entries.length [ => { cache: @cache } ]
   let @bill = { usage: @result.bill.usage, balance: @result.bill.balance }

@@ -1,3 +1,4 @@
+import { @cacheReceipt } from "../keepalive.mld"
 import { @streamResult } from "./sse.mld"
 import { @partialUse, @anthropicBody, @assembleAnthropic, @readAnthropic } from "./anthropic.mld"
 import { @chatBody, @assembleChat, @readChat } from "./chat.mld"
@@ -118,6 +119,12 @@ exe @refresh(cfg, prefix) = [
 exe @displayPost(request) = [
   let @cfg = { provider: @request.provider, keyed: @request.keyed, display: true,
                stream_idle_timeout_ms: @request.idle }
+  if @request.cache && @cfg.provider == "anthropic" [
+    let @cache = @request.cache
+    let @post = { method: "POST", headers: @request.headers, body: @request.body }
+    let @read = try @refresh(@cfg, { url: @request.url, options: @post })
+    => @cacheReceipt(@cache.cfg, @cache.plan, @cache.bill, @read.value)
+  ]
   let @sent = try @send(@cfg, @request.url, { method: "POST", headers: @request.headers, body: @request.body })
   if !@sent.ok [ => { reply: @transportFailure(@sent.error) } ]
   let @r = @sent.value

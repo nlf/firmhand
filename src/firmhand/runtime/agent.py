@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import contextvars
 import errno
 import getpass
 import hashlib
@@ -1500,72 +1501,36 @@ class StreamHost(SessionHost):
         return host
 
     def _cache_keepalive(self) -> Callable[[threading.Event, float], None] | None:
-        interval = self.cfg.get("cache_keepalive_s")
-        if not self._last_wire or type(interval) not in (int, float) or not 0 < interval < 300:
-            return None
-        rates = self._rates(self.meta["last_context_tokens"])
-        read = float(rates.get("cached_input") or 0)
-        write = float(rates.get("cache_write", rates.get("input")) or 0)
-        if not 0 < read < write:
-            return None
-        # A refresh is only useful while its cost is less than the write it can save.
-        cap = self.cfg.get("cache_keepalive_max")
-        stop_at = self.meta["cost_usd"] + self._last_cache_tokens * (write - read)
-        budget = self.cfg.get("max_cost_usd")
-        remaining = cap if isinstance(cap, int) else 200
+        return None
 
-        def tick(done: threading.Event, deadline: float) -> None:
-            nonlocal remaining
-            if not self._last_wire or remaining <= 0 or self._cancel.is_set():
-                return
-            age = time.monotonic() - self._cache_t0
-            if age < interval or age >= 300:  # already expired: refreshing would buy another write
-                return
-            after = self.meta["cost_usd"] + self._last_cache_tokens * read
-            if after >= stop_at or (budget and after > float(budget)):
-                return
-            remaining -= 1
-            try:
-                self._refresh_cache(done, deadline)
-            except Exception as exc:  # noqa: BLE001 -- even failure to start the worker must not abandon the process
-                self._last_wire = None
-                self.log(f"prompt cache keep-alive failed ({exc.__class__.__name__})")
-
-        return tick
-
-    def _refresh_cache(self, done: threading.Event, deadline: float) -> None:
+    def _read_cache(self, done: threading.Event, deadline: float, refresh: Callable) -> tuple | None:
         # Only the command's owner updates the session. A stalled request must never delay killing the process.
-        wire, refresh = self._last_wire, self.provider.keepalive
+        wire = self._last_wire
         usage, status = None, None
 
         def send() -> None:
             nonlocal usage, status
             try:
                 token, _ = self.credentials()
-                if token:
-                    usage = refresh(self, token, wire, tracker)
+                if token and not (done.is_set() or self._cancel.is_set() or time.monotonic() >= deadline):
+                    usage = refresh(token, wire, tracker)
             except Exception as exc:  # noqa: BLE001 -- don't log provider error bodies or fail the command
                 status = getattr(exc, "status_code", None)
 
         self._cache_t0 = time.monotonic()
         with _providers._SocketTracker(self) as tracker:
-            worker = threading.Thread(target=send, daemon=True)
+            # The worker needs the same pinned agent modules as the active turn.
+            worker = threading.Thread(target=contextvars.copy_context().run, args=(send,), daemon=True)
             worker.start()
             try:
                 while worker.is_alive():
                     left = deadline - time.monotonic()
                     if left <= 0 or self._cancel.is_set() or done.is_set():
-                        self._last_wire = None
                         return
                     worker.join(min(left, 0.05))
             finally:
                 tracker.abort()
-        if usage is None:
-            self._last_wire = None
-            self._keepalive_off = status in (400, 404, 422)
-            self.journal("cache_keepalive", ok=False, status=status)
-            return
-        self.account({"usage": usage}, keepalive=True)
+        return usage, status
 
     def start(self) -> bool:
         """Load state, config and prompt. Returns whether an earlier run of this session was resumed."""
@@ -1801,6 +1766,56 @@ class StreamHost(SessionHost):
 
 class Agent(StreamHost):
     """Legacy Python runner. Only this loop can replace history with an automatic summary."""
+
+    def _cache_keepalive(self) -> Callable[[threading.Event, float], None] | None:
+        interval = self.cfg.get("cache_keepalive_s")
+        if not self._last_wire or type(interval) not in (int, float) or not 0 < interval < 300:
+            return None
+        rates = self._rates(self.meta["last_context_tokens"])
+        read = float(rates.get("cached_input") or 0)
+        write = float(rates.get("cache_write", rates.get("input")) or 0)
+        if not 0 < read < write:
+            return None
+        # A refresh is only useful while its cost is less than the write it can save.
+        cap = self.cfg.get("cache_keepalive_max")
+        stop_at = self.meta["cost_usd"] + self._last_cache_tokens * (write - read)
+        budget = self.cfg.get("max_cost_usd")
+        remaining = cap if isinstance(cap, int) else 200
+
+        def tick(done: threading.Event, deadline: float) -> None:
+            nonlocal remaining
+            if not self._last_wire or remaining <= 0 or self._cancel.is_set():
+                return
+            age = time.monotonic() - self._cache_t0
+            if age < interval or age >= 300:  # already expired: refreshing would buy another write
+                return
+            after = self.meta["cost_usd"] + self._last_cache_tokens * read
+            if after >= stop_at or (budget and after > float(budget)):
+                return
+            remaining -= 1
+            try:
+                self._refresh_cache(done, deadline)
+            except Exception as exc:  # noqa: BLE001 -- even failure to start the worker must not abandon the process
+                self._last_wire = None
+                self.log(f"prompt cache keep-alive failed ({exc.__class__.__name__})")
+
+        return tick
+
+    def _refresh_cache(self, done: threading.Event, deadline: float) -> None:
+        def read(token, wire, tracker):
+            return self.provider.keepalive(self, token, wire, tracker)
+
+        result = self._read_cache(done, deadline, read)
+        if result is None:
+            self._last_wire = None
+            return
+        usage, status = result
+        if usage is None:
+            self._last_wire = None
+            self._keepalive_off = status in (400, 404, 422)
+            self.journal("cache_keepalive", ok=False, status=status)
+            return
+        self.account({"usage": usage}, keepalive=True)
 
     def _backoff(self, wait: float, reason: str, attempt: int, status: int | None = None, detail: str = "",
                  *, layer: str = "stream", max_retries: int | None = None) -> bool:

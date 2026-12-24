@@ -1519,6 +1519,11 @@ class Anthropic:
             params["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
         return params
 
+    def post(self, agent: Any, token: str, body: dict[str, Any], **options: Any) -> dict[str, Any]:
+        url = str(agent.cfg.get("api_base") or self.api_base).rstrip("/") + "/v1/messages"
+        headers = {"Content-Type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": token}
+        return agent.provider_post(url, headers, body, **options)
+
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
         if not token:
             env = key_env(agent.cfg, self)
@@ -1529,11 +1534,8 @@ class Anthropic:
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
         wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
         started = time.monotonic()  # generation time counts against the cache lifetime
-        post = getattr(agent, "provider_post", None)
-        if post and agent.cfg.get("auth") != "google":
-            url = str(agent.cfg.get("api_base") or self.api_base).rstrip("/") + "/v1/messages"
-            headers = {"Content-Type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": token}
-            data = post(url, headers, dict(wire, stream=True))
+        if getattr(agent, "provider_post", None) and agent.cfg.get("auth") != "google":
+            data = self.post(agent, token, dict(wire, stream=True))
         else:
             data = self._sdk_stream(agent, token, wire)
         if not data.get("stop_reason"):

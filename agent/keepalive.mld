@@ -14,7 +14,7 @@ exe @cachePlan(cfg, tokens, cost) = [
   let @prefix = @tokens.cached_tokens + @tokens.cache_write_tokens
   if @prefix <= 0 [ => null ]
   let @savings = @prefix * (@write - @read)
-  => { interval: @interval, cap: @cap, prefix: @prefix, read: @prefix * @read,
+  => { interval: @interval, expires: 300, cap: @cap, prefix: @prefix, read: @prefix * @read,
        stop: @cost + @savings, budget: @cfg.max_cost_usd }
 ]
 
@@ -40,4 +40,17 @@ exe @cacheCharge(cfg, plan, bill, tokens) = [
   => { usage: { ...@usage, totals: @totals, cost: @usage.cost + @cost }, balance: @balance, entry: @entry }
 ]
 
-export { @cachePlan, @refreshAllowed, @cacheCharge }
+exe @cacheReceipt(cfg, plan, bill, result) = [
+  let @charged = try @cacheCharge(@cfg, @plan, @bill, @result.tokens)
+  let @paid = @charged.value
+  if !@paid [
+    let @entry = { kind: "cache_keepalive", ok: false, status: @result.status }
+    let @unsupported = [400, 404, 422]
+    let @off = @unsupported.includes(@result.status)
+    => { entry: @entry, off: @off, stop: true }
+  ]
+  let @more = @paid.entry.hit && @refreshAllowed(@plan, @paid.balance.cost_usd, 0)
+  => { ...@paid, stop: !@more, off: false }
+]
+
+export { @cachePlan, @refreshAllowed, @cacheReceipt }

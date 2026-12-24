@@ -32,9 +32,64 @@ class StreamingClient(agent.StreamHost):
     def __init__(self, root=agent.H):
         super().__init__(root)
         self.destination = Destination()
+        self.cache_plan = None
         self.withheld = set()
         self.rollback = None
         self.offline_notice = None
+
+    def _cache_keepalive(self):
+        plan = self.cache_plan
+        if not plan or not self._last_wire:
+            return None
+        # No budgets or request bodies enter the workspace. Its wait hook owns the deadline and cancellation.
+        remaining = plan["cap"]
+        rates = self.pricing()
+        cfg = dict(rates=rates, long_above=int(rates.get("long_above") or agent.LONG_CONTEXT_ABOVE))
+        counters = ("input_tokens", "cached_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens",
+                    "cache_keepalives", "cache_keepalive_cost_usd")
+
+        def tick(done, deadline):
+            nonlocal remaining
+            age = time.monotonic() - self._cache_t0
+            if (not self._last_wire or not remaining or self._cancel.is_set()
+                    or not plan["interval"] <= age < plan["expires"]):
+                return
+            remaining -= 1
+            totals = {k: self.meta.get(k, 0) for k in counters}
+            bill = dict(usage=dict(totals=totals, cost=0), balance=dict(cost_usd=self.meta["cost_usd"]))
+            facts = dict(cfg=cfg, plan=plan, bill=bill)
+
+            def read(token, wire, tracker):
+                if self.provider_post and self.cfg.get("auth") != "google":
+                    return self.provider.post(self, token, wire, cache=facts, done=done, deadline=deadline)
+                try:
+                    usage = self.provider.keepalive(self, token, wire, tracker)
+                    result = {"tokens": self.token_counts(usage)}
+                except Exception as exc:  # SDK failures may include the original request; only pass the status.
+                    result = {"status": getattr(exc, "status_code", None)}
+                with self.edit_planner() as planner:
+                    return planner.pure("keepalive.mld", "cacheReceipt", **facts, result=result)
+
+            try:
+                result = self._read_cache(done, deadline, read)
+            except (RuntimeError, OSError):
+                result = None
+            if not result or not result[0]:
+                self._last_wire = None
+                if result:
+                    self.journal("cache_keepalive", ok=False, status=result[1])
+                return
+            receipt = result[0]
+            if receipt["stop"]:
+                self._last_wire = None
+            self._keepalive_off = receipt["off"]
+            if receipt["entry"]["ok"]:
+                for field in counters:
+                    self.meta[field] = receipt["usage"]["totals"][field]
+                self.meta["cost_usd"] = receipt["balance"]["cost_usd"]
+            self.journal(**receipt["entry"])
+
+        return tick
 
     def before_submit(self):
         if not self.destination.prepared:
@@ -226,7 +281,7 @@ class StreamTurn:
             chain.close()
         return response
 
-    def provider_post(self, url, headers, body):
+    def provider_post(self, url, headers, body, *, cache=None, done=None, deadline=None):
         host = self.host
         try:
             target = endpoint(url)
@@ -243,12 +298,17 @@ class StreamTurn:
         payload = dict(provider=host.provider.name, url=url, headers=public, body=body, keyed=bool(key),
                        idle=round(1000 * providers.response_timeout(host)))
 
+        if cache:
+            payload["cache"] = cache
+
         # mlld enforces the byte-idle limit. Pings can keep that socket alive without advancing the reply.
         limit = providers.stall_timeout(host)
         last = None
 
         def check(*_):
             host._check_cancel()
+            if cache and (done.is_set() or time.monotonic() >= deadline):
+                raise TimeoutError("Tool finished during cache refresh")
             if last is not None and time.monotonic() - last > limit:
                 raise providers.StreamStalled(f"only keep-alives and no reply data for {limit:g} s")
 
@@ -267,13 +327,15 @@ class StreamTurn:
 
         with provider_project(project(), *target) as root:
             with contextlib.closing(mlldlive.LiveMlld(self.planner.live.argv, str(root), env, os.devnull)) as live:
-                host._check_cancel()
+                check()
                 req = live.request("execute", filepath=str(root / "display.mld"), payload=payload, state={}, tape=False)
                 frame = req.wait(float("inf"), receive, check)
         host._check_cancel()
         if "error" in frame:
             raise HistoryError("Provider request failed in mlld")
         result = json.loads(frame["result"]["output"])
+        if cache:
+            return result
         # A gateway may quote its incoming headers in an error. Never pass the credential into call tracing.
         if result.get("http") and key and key in str(result["body"]):
             result["body"] = "Provider rejected the request (details withheld)."
@@ -549,6 +611,7 @@ class StreamTurn:
             if self.refused != (op == "refused"):
                 raise HistoryError("Unexpected stream disposition")
             self.charge(action)
+            host.cache_plan = action.get("cache")
             if self.refused:
                 self.failure = "stopped_refusal", host.handle_refusal(self.response)
                 host.save_transcript()
@@ -618,6 +681,8 @@ class StreamTurn:
         rates = host.pricing()
         payload = dict(max_turns=int(cfg.get("max_turns") or 0), max_cost_usd=float(cfg.get("max_cost_usd") or 0),
                        provider=host.provider.name, rates=rates,
+                       cache_keepalive_s=cfg.get("cache_keepalive_s"),
+                       cache_keepalive_max=cfg.get("cache_keepalive_max"),
                        long_above=int(rates.get("long_above") or agent.LONG_CONTEXT_ABOVE),
                        cost=host.meta["cost_usd"], timeout=cfg.get("bash_timeout_s"),
                        request_max_retries=host._retry_limit("request_max_retries"),

@@ -1,3 +1,4 @@
+import { @cachePlan, @refreshAllowed } from "./keepalive.mld"
 import { @requestStream } from "./stream-retry.mld"
 import { @turnLimit, @account } from "./usage.mld"
 import { @dispatch } from "./dispatch.mld"
@@ -54,7 +55,10 @@ exe @streamTurn(cfg, services) = [
     >> A cache refresh can charge the session between checkpoints.
     let @facts = @reply.billing
     let @bill = @account(@facts.previous, @facts.tokens, @cfg, @facts, @facts.balance, null)
+    let @eligible = @cfg.provider == "anthropic" && !@reply.refused && @reply.calls.length
+    let @planCache = @eligible ? @cachePlan(@cfg, @facts.tokens, @bill.balance.cost_usd) : null
     let @charge = {
+      "cache"?: @refreshAllowed(@planCache, @bill.balance.cost_usd, 0) ? @planCache : null,
       turn: @reply.turn, totals: @bill.usage.totals, balance: @bill.balance,
       cost: @bill.journal.cost_usd, latency: @bill.journal.latency_s
     }
