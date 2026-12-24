@@ -201,10 +201,10 @@ class Controller:
         self.dir, self.cwd = session_dir, cwd
         self.agent = StreamingClient(session_dir)
         self.agent.log_to_stderr = False
-        self.agent.observer = self.observe
         self.agent.steerable = True                # someone types here: a message can steer a running response
         hooks.attach(self.agent, session_dir, cwd)
         resumed = bool(self.agent.start())
+        self.agent.observer = self.observe
         self.fresh = not resumed or not self.agent.items
         self.snaps = Snapshots(session_dir, Path(self.agent.cfg.get("workdir") or cwd))
         self.listeners: list[Callable[[dict[str, Any]], Any]] = []

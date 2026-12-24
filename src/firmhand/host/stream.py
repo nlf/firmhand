@@ -32,31 +32,49 @@ class StreamingClient(agent.StreamHost):
         super().__init__(root)
         self.withheld = set()
         self.rollback = None
+        self.offline_edit = False
 
     def context(self, cwd, **options):
         with pinned_project(AGENT_DIR):
             return native_context(interpreter(), cwd, **options)
 
-    def load_state(self):
-        resumed = super().load_state()
+    def restore_transcript(self, raw):
         keys = self.meta.get("stream_withheld", [])
         if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
             raise HistoryError("Invalid protected tool IDs")
         self.withheld.update(keys)
-        self.items = redact_results(self.items, self.withheld)
+        expected = self.meta.get("transcript_sha")
+        self.offline_edit = raw is not None and bool(expected) and agent.sha(raw) != expected
         self.rollback = None
-        if self.edited_pending:
-            saved = agent.read_json(self.state_dir / "transcript.last_good.json", {})
-            self.rollback = saved.get("items")
-            if self.rollback is not None and not (isinstance(self.rollback, list)
-                                                  and all(isinstance(i, dict) for i in self.rollback)):
-                raise HistoryError("Invalid streaming transcript fallback")
-            if self.rollback is not None:
-                self.rollback = redact_results(self.rollback, self.withheld)
+        if self.offline_edit or self.edited_pending:
+            path = self.state_dir / "transcript.last_good.json"
+            saved = agent.read_json(path, {})
+            previous = saved.get("items") if isinstance(saved, dict) else None
+            if previous is not None:
+                if not isinstance(previous, list) or not all(isinstance(i, dict) for i in previous):
+                    raise HistoryError("Invalid streaming transcript fallback")
+                previous = redact_results(previous, self.withheld)
+            if self.edited_pending:
+                self.rollback = previous
+        if self.offline_edit:
+            # Merge the very bytes we checked before startup repairs can promote an edit to last good.
+            if previous is None:
+                raise HistoryError("Missing streaming transcript fallback")
+            self.items = list(previous)
+            self.saved_len = self.rollback_at = len(previous)
+            self.saved_bytes = path.stat().st_size
+            self.transcript_sha = expected
+            self.load_transcript_if_edited(when="between turns", raw=raw)
+        else:
+            super().restore_transcript(raw)
+            self.items = redact_results(self.items, self.withheld)
             self.rollback_at = self.saved_len
-        return resumed
 
     def save_transcript(self, good=True):
+        if self.offline_edit:
+            # A startup pair repair or context-only save can precede the first submission by another restart.
+            self.flush_notes()
+            self.offline_edit = False
         if self.withheld:
             self.meta["stream_withheld"] = sorted(self.withheld)
             self.items = redact_results(self.items, self.withheld)
@@ -99,7 +117,7 @@ class StreamingClient(agent.StreamHost):
 
         return super().repair_tool_pairs(pair)
 
-    def load_transcript_if_edited(self, when="before the call"):
+    def load_transcript_if_edited(self, when="before the call", *, raw=None):
         def merge(before, items, tail, tokens, when):
             with self.edit_planner() as edits:
                 fallback = self.edited_pending and self.rollback is not None
@@ -113,7 +131,7 @@ class StreamingClient(agent.StreamHost):
                 self.rollback_at = len(plan["items"])
                 return edited, plan
 
-        super().load_transcript_if_edited(when, merge=merge)
+        super().load_transcript_if_edited(when, merge=merge, raw=raw)
 
     def run_turn(self, interactive=False):
         with pinned_project(AGENT_DIR), contextlib.closing(History(interpreter(), project())) as planner:

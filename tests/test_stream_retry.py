@@ -628,3 +628,82 @@ def test_stream_pair_repair_only_sends_identifiers_and_preserves_order(client, p
     assert plans and plans[0][0] == "edits.mld"
     assert client.repair_tool_pairs() == 0
     assert not adapter.open_calls(client.items)
+
+
+def resume_stream(client, monkeypatch):
+    fresh = stream.StreamingClient(client.h)
+    fresh.log_to_stderr = False
+    assert fresh.start()
+    monkeypatch.setattr(fresh.provider, "send", client.provider.send)
+    return fresh
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+@pytest.mark.parametrize("rejected", [True, False])
+def test_stream_offline_edit_is_pending_until_provider_accepts(client, monkeypatch, wrapped, rejected):
+    original = [{"role": "user", "content": "accepted prefix"}]
+    replacement = [{"role": "user", "content": "offline replacement"}]
+    client.items = original
+    client.save_transcript()
+    client.save_meta()
+    agent.write_json(client.h / "transcript.json", {"items": replacement} if wrapped else replacement)
+    fresh = resume_stream(client, monkeypatch)
+    assert fresh.items == replacement and fresh.edited_pending and fresh.rollback == original
+    assert fresh.meta["transcript_edits"] == 1
+    # Merely opening the session does not promote the edit, even on another restart.
+    fresh = resume_stream(client, monkeypatch)
+    assert fresh.rollback == original
+    client.script = [providers.HTTPStatusError(422, "messages[1].content: invalid type"), "ok"] if rejected else ["ok"]
+    assert fresh.submit("next question") == ("replied", "ok")
+    first = client.sends[0]
+    assert first[0] == replacement[0] and str(first).count("loaded your edited transcript.json") == 1
+    assert len(client.sends) == (2 if rejected else 1)
+    expected = original if rejected else replacement
+    assert client.sends[-1][0] == expected[0]
+    assert str(client.sends[-1]).count("next question") == 1
+    assert ("last accepted transcript was restored" in str(client.sends[-1])) == rejected
+    resumed = resume_stream(client, monkeypatch)
+    assert resumed.items[0] == expected[0] and not resumed.edited_pending and not resumed.notes
+    assert resumed.meta["transcript_edits"] == 1
+
+
+def test_stream_second_offline_edit_keeps_first_rollback(client, monkeypatch):
+    client.items = [{"role": "user", "content": "accepted prefix"}]
+    client.save_transcript()
+    client.save_meta()
+    for number in (1, 2):
+        agent.write_json(client.h / "transcript.json", {"items": [{"role": "user", "content": f"bad {number}"}]})
+        fresh = resume_stream(client, monkeypatch)
+        fresh.add_user_context(f"context {number}")
+    fresh = resume_stream(client, monkeypatch)
+    client.script = [providers.HTTPStatusError(422, "messages[1].content: invalid type"), "ok"]
+    assert fresh.submit("next question") == ("replied", "ok")
+    first, restored = client.sends
+    assert "bad 2" in str(first) and "bad" not in str(restored)
+    assert str(first).count("loaded your edited transcript.json") == 1
+    for text in ("accepted prefix", "context 1", "context 2", "next question"):
+        assert str(restored).count(text) == 1
+
+
+@pytest.mark.parametrize("invalid", [b'{', b'{"items": null}', b'[42]'])
+def test_stream_invalid_offline_edit_uses_previous_transcript(client, monkeypatch, invalid):
+    client.items = [{"role": "user", "content": "accepted prefix"}]
+    client.save_transcript()
+    client.save_meta()
+    (client.h / "transcript.json").write_bytes(invalid)
+    fresh = resume_stream(client, monkeypatch)
+    assert fresh.items == client.items and not fresh.edited_pending
+    client.script = ["ok"]
+    assert fresh.submit("next question") == ("replied", "ok")
+    assert "could not be loaded" in str(client.sends[0])
+    assert fresh.meta["transcript_edits"] == 0
+
+
+def test_stream_context_only_save_is_not_an_offline_edit(client, monkeypatch):
+    client.items = [{"role": "user", "content": "accepted prefix"}]
+    client.save_transcript()
+    client.save_meta()
+    client.add_user_context("shared output")
+    fresh = resume_stream(client, monkeypatch)
+    assert fresh.items == client.items and not fresh.edited_pending
+    assert fresh.meta["transcript_edits"] == 0 and not fresh.notes

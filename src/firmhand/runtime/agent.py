@@ -785,14 +785,15 @@ class SessionHost:
         if good and not self.edited_pending:
             shutil.copyfile(self.h / "transcript.json", self.state_dir / "transcript.last_good.json")
 
-    def load_transcript_if_edited(self, when: str = "before the call", *, merge: Callable | None = None) -> None:
+    def load_transcript_if_edited(self, when: str = "before the call", *, merge: Callable | None = None,
+                                  raw: bytes | None = None) -> None:
         """Adopt an edited transcript.json. Items appended since the file was written (this turn's model output and tool
         results, when the edit happened mid-turn through bash) are kept after the edited items."""
-        p = self.h / "transcript.json"
-        try:
-            raw = p.read_bytes()
-        except FileNotFoundError:
-            return
+        if raw is None:
+            try:
+                raw = (self.h / "transcript.json").read_bytes()
+            except FileNotFoundError:
+                return
         if sha(raw) == self.transcript_sha:
             return
         tail = self.items[self.saved_len:]
@@ -852,8 +853,11 @@ class SessionHost:
         self.meta.update(meta)
         self.edited_pending = bool(self.meta.get("transcript_edit_pending"))
         p = self.h / "transcript.json"
-        if p.exists():
-            raw = p.read_bytes()
+        self.restore_transcript(p.read_bytes() if p.exists() else None)
+        return True
+
+    def restore_transcript(self, raw: bytes | None) -> None:
+        if raw is not None:
             try:
                 self.items = json.loads(raw.decode("utf-8"))["items"]
                 self.transcript_sha = sha(raw)
@@ -862,7 +866,6 @@ class SessionHost:
                 self.items = json.loads(good.read_text(encoding="utf-8"))["items"]
                 self.transcript_sha = ""
             self.saved_len = len(self.items)
-        return True
 
     def out_path(self, k: int) -> Path:
         return self.out_dir / f"t{self.meta['turn']:03d}_c{k}.txt"
@@ -1566,6 +1569,7 @@ class StreamHost(SessionHost):
             self.items.append(self.provider.user([{"type": "input_text", "text": text}]))
             self.journal("user", text=text, context_only=True)
             self.save_transcript()
+            self.save_meta()  # A context-only save must not look like an offline edit on restart.
 
     def submit(self, text: str, images: list[dict[str, Any]] | None = None, clear_cancel: bool = True,
                on_cancel: Callable[[], None] | None = None) -> tuple[str, str]:
