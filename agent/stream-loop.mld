@@ -51,7 +51,7 @@ exe @streamTurn(cfg, services) = [
     if @limit => done @limit
     let @reply = @requestStream(@cfg, @exchange)
     if @reply.failed => done "failed"
-    >> A steered WebSocket chain or cache refresh can charge the session between checkpoints.
+    >> A cache refresh can charge the session between checkpoints.
     let @facts = @reply.billing
     let @bill = @account(@facts.previous, @facts.tokens, @cfg, @facts, @facts.balance, null)
     let @charge = {
@@ -63,7 +63,8 @@ exe @streamTurn(cfg, services) = [
       done "failed"
     ]
     let @turns = @prior.turns + 1
-    let @plan = @completion(@reply.calls, @reply.incomplete, @reply.spoken, @prior.blanks)
+    >> An accepted steer starts another response, even when it interrupted before the first word.
+    let @plan = @completion(@reply.calls, @reply.incomplete || @reply.continuing, @reply.spoken, @prior.blanks)
     let @action = { op: "empty", ...@charge, count: @plan.blanks, retry: @plan.more }
     let @ack = @plan.empty ? @exchange(@action) : null
     if @plan.empty && !@ack.ok => done "failed"

@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import queue
+import socket
 import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -123,6 +124,9 @@ class FakeResponsesWS:
                         send({"type": "response.steer.accepted", "steer": {"id": "steer1",
                                                                          "previous_response_id": steer.get("previous_response_id")}})
                     send(events[-1])
+                    if spec.get("disconnect"):
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                        return
                     if steer and spec.get("continue") is not None:
                         k += 1
                         nxt = {"id": f"resp{k}", "status": "completed", "model": "fake", "output": spec["continue"],

@@ -210,7 +210,21 @@ class StreamTurn:
         self.phase = "stream"
         self.failure = None
         self.serial = 0
+        self.chain = None
+        self.steers = []
         self.progress = progress.Reminder() if host.cfg.get("progress_updates") is True else None
+
+    def read_ws(self, chain):
+        self.chain = None
+        try:
+            response, self.steers = next(chain)
+        except StopIteration:
+            raise providers.StreamInterrupted("Missing WebSocket continuation") from None
+        if self.steers:
+            self.chain = chain
+        else:
+            chain.close()
+        return response
 
     def provider_post(self, url, headers, body):
         host = self.host
@@ -310,7 +324,7 @@ class StreamTurn:
                          permanent=code in agent.NON_RETRYABLE_CODES,
                          rate=code in ("rate_limit_error", "rate_limit_exceeded"),
                          capacity=code in ("server_overloaded", "policy_capacity_unavailable"),
-                         refreshable=self.credentials[1] in ("chatgpt", "google"))
+                         refreshable=bool(self.credentials and self.credentials[1] in ("chatgpt", "google")))
         elif isinstance(exc, auth.AuthError):
             self.reason = f"sign-in refresh: {exc}"
             facts.update(kind="auth")
@@ -400,7 +414,7 @@ class StreamTurn:
 
     def attempt(self, reuse=False):
         host = self.host
-        if not reuse:
+        if self.chain is None and not reuse:
             self.credentials = None
             try:
                 self.credentials = host.credentials(self.force_refresh)
@@ -413,7 +427,11 @@ class StreamTurn:
             host.meta["auth"] = self.credentials[1]
         host._check_cancel()
         try:
-            self.response = host._send_once(*self.credentials)
+            if self.chain is not None:
+                # This response is already in flight. Keep the socket's transport and cancellation state.
+                self.response = host._receive_once(lambda: self.read_ws(self.chain))
+            else:
+                self.response = host._send_once(*self.credentials)
         except (agent.ModelError, providers.HTTPStatusError, providers.StreamFailure, providers.StreamInterrupted,
                 json.JSONDecodeError, *agent.NETWORK_ERRORS) as exc:
             return self.failed_attempt(exc)
@@ -432,7 +450,7 @@ class StreamTurn:
             for call, item in zip(calls, items, strict=True):
                 call["status"] = item.get("status")
         return dict(receipt, calls=calls, incomplete=self.response.get("status") == "incomplete",
-                    spoken=bool(self.text.strip()))
+                    spoken=bool(self.text.strip()), continuing=bool(self.steers))
 
     def billing_facts(self):
         # Only numeric measurements cross this boundary, not provider extensions or refused content.
@@ -464,7 +482,7 @@ class StreamTurn:
                 or "cost" not in action or (action["cost"] is not None and not number(action["cost"]))):
             raise HistoryError("Invalid streaming charge")
         host.meta["turn"], host.pending_turn = host.pending_turn, None
-        host.begin_response(resp)
+        host.begin_response()
         host.meta.update({k: int(v) for k, v in totals.items()})
         host.meta.update(balance)
         host.context_est = None
@@ -548,6 +566,8 @@ class StreamTurn:
                 self.phase = "stream"
                 return {"ok": not error}
             self.start = host.accept_stream(self.response, self.items, self.text, self.progress)
+            for text in self.steers:
+                host.items.append(host.provider.user([{"type": "input_text", "text": text}]))
             self.index = 0
             return self.after_result()
         if (self.phase == "failed" and op in ("retry", "recover")) or self.phase == op == "resume":
@@ -560,10 +580,11 @@ class StreamTurn:
         if op != self.phase or self.failure:
             raise HistoryError("Unexpected stream operation")
         if op == "stream":
-            host.stage_stream()
+            if self.chain is None:
+                host.stage_stream()
             # Recovery can save metadata before the provider accepts the request. Only traces need the next ID.
             host.pending_turn = host.meta["turn"] + 1
-            host.start_stream(self.progress)
+            host.start_stream(self.progress if self.chain is None else None)
             host._retry_waited = 0.0
             self.refreshed = self.force_refresh = False
             return self.attempt()
@@ -576,6 +597,9 @@ class StreamTurn:
                     or line.splitlines() != [line]):
                 raise HistoryError("Invalid stream checkpoint")
             host.commit_stream(self.calls, line)
+            if self.steers:
+                host.steered(self.steers)
+                self.steers = []
             self.phase = "stream"
             return {"ok": True, "turn": turn, "cost": host.meta["cost_usd"]}
         raise HistoryError("Invalid stream receipt")
@@ -634,12 +658,16 @@ class StreamTurn:
             options = {"state": {}, "asks": "host", "askTimeoutMs": 86_400_000}
         req = self.planner.live.request("execute", filepath=str(project() / entry), payload=payload,
                                         tape=False, **options)
+        host.ws_reader = self.read_ws
         host.provider_post = self.provider_post if native else None
         try:
             frame = req.wait(float("inf"), receive, lambda *_: host._check_cancel())
         finally:
             host.provider_post = None
             host.pending_turn = None
+            host.ws_reader = None
+            if self.chain is not None:
+                self.chain.close()
         if "error" in frame or pending is not None:
             raise HistoryError("Streaming turn failed in mlld")
         status = json.loads(frame["result"]["output"])["status"]

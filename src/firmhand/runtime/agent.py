@@ -1298,13 +1298,16 @@ class StreamHost(SessionHost):
         self.observe("transport_fallback", message=message, detail=detail[:2000])
 
     def _send_once(self, token: str | None, kind: str) -> dict[str, Any]:
+        self._response_started = False
+        self._last_transport = "http"
+        return self._receive_once(lambda: self.provider.send(self._summary_request or self, token, kind))
+
+    def _receive_once(self, receive: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         t1 = now()
         self._req, self._summary = None, ""
         self._pending_summaries = []
-        self._response_started = False
-        self._last_transport = "http"
         try:
-            out = self.provider.send(self._summary_request or self, token, kind)
+            out = receive()
         except BaseException as exc:
             self._outcome(False, latency_s=round(now() - t1, 3), error_type=type(exc).__name__,
                           status=getattr(exc, "status", None), code=getattr(exc, "code", None),
@@ -1707,14 +1710,14 @@ class StreamHost(SessionHost):
                                     f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
         return "error", self.failure_text(exc)
 
-    def begin_response(self, resp):
+    def begin_response(self):
         self.edited_pending = False      # the API accepted what we sent
-        if resp.get("_steered"):
-            self.steered(list(resp["_steered"]))
 
     def receive_stream(self, resp, checkpoint=None):
         m = self.meta
-        self.begin_response(resp)
+        self.begin_response()
+        if resp.get("_steered"):
+            self.steered(list(resp["_steered"]))
         self.account(resp)
         if checkpoint is not None:
             self.meta["compaction_usage"] = {**checkpoint, "tokens": m["last_context_tokens"]}
