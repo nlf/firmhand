@@ -165,8 +165,7 @@ def test_stream_accumulates_tool_calls_and_usage_without_executing_them():
         assert result["output"]["content"] == "hello world"
         assert json.loads(result["output"]["tool_calls"][0]["function"]["arguments"])["command"] == "pwd"
         assert result["usage"]["input_tokens_details"]["cached_tokens"] == 4
-        assert emitted[-1]["event"] == "response.completed"
-        assert emitted[-2]["event"] == "response.output_item.done"
+        assert emitted == [{"event": "progress"}, {"event": "progress"}]
     asyncio.run(run())
 
 
@@ -198,8 +197,9 @@ class Wire:
         return data
 
 
-@pytest.mark.parametrize("error_at", ["send", "policy"])
-@pytest.mark.parametrize("terminal_error", [None, "max_tool_turns", "service"])
+@pytest.mark.parametrize("error_at,terminal_error", [
+    (where, error) for where in ("send", "policy") for error in (None, "max_tool_turns", "service")
+] + [("policy", "managed")])
 @pytest.mark.parametrize("supports_reasoning", [None, False, True])
 @pytest.mark.parametrize("native", [False, True, "stream"])
 def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, supports_reasoning,
@@ -218,6 +218,7 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
             assert data.messages == [] and data.max_tool_turns == 1
             callback[0]({"type": "assistant.turn_start"})
             callback[0]({"type": "assistant.reasoning_delta", "data": {"deltaContent": "private"}})
+            callback[0]({"type": "assistant.message_delta", "data": {"deltaContent": "provisional"}})
             callback[0]({"type": "assistant.message", "data": {"content": "", "extra": "private", "toolRequests": [
                 {"toolCallId": "c", "name": "bash", "arguments": {"command": "pwd"}, "extra": "private"}]}})
             callback[0]({"type": "assistant.usage", "data": {"inputTokens": 2, "outputTokens": 1, "extra": "private"}})
@@ -234,6 +235,8 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
             nonlocal policy_calls
             policy_calls += 1
             if policy_calls == 2:
+                if terminal_error == "managed":
+                    return {"failClosed": False, "managedKeys": ["permissions"]}
                 finish("policy")
             return {"failClosed": False, "managedKeys": [], "bypassPermissionsDisabled": False}
         async def models():
@@ -257,7 +260,11 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
         async def invoke():
             return await copilot_bridge.call(NS(create_session=create, delete_session=delete, list_models=models),
                 NS(SessionHistoryImportConversationRequest=Wire, SendMessagesRequest=Wire), request, emitted.append)
-        if terminal_error == "service":
+        if terminal_error == "managed":
+            with pytest.raises(copilot.CopilotError, match="managed settings"):
+                await invoke()
+            assert policy_calls == 2
+        elif terminal_error == "service":
             with pytest.raises(copilot.CopilotError):
                 await invoke()
         else:
@@ -270,10 +277,7 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
                 assert result["output"]["tool_calls"][0]["id"] == "c"
         if native:
             assert imported == [{"events": request["events"]}]
-            if native == "stream":
-                assert {"event": "response.reasoning_summary_text.delta", "data": {"delta": "private"}} in emitted
-            else:
-                assert emitted and all(msg == {"event": "progress"} for msg in emitted)
+        assert emitted == [{"event": "progress"}, {"event": "progress"}]
         params = created[0]
         assert params.get("inference") == ({"reasoning_effort": "low"} if supports_reasoning else None)
         assert params["system_message"] == {"mode": "replace", "content": request["prompt"]}

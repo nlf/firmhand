@@ -7,6 +7,7 @@ from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
 from fakes import FakeResponses, call, make_session, say
 from firmhand import copilot_bridge
 from firmhand.runtime import copilot, providers
+from firmhand.runtime.agent import Cancelled
 from firmhand.host.history import History, HistoryError
 from firmhand.host.stream import StreamingClient
 from firmhand.runtime.calltrace import mark_cache_points
@@ -219,7 +220,7 @@ def test_copilot_sdk_import_keeps_message_indexes_and_inline_parts(tmp_path):
         client.provider_request("copilot")
 
 
-def test_copilot_streams_native_import_with_login_only_at_bridge(tmp_path, monkeypatch):
+def test_copilot_delivers_validated_answer_once_with_login_only_at_bridge(tmp_path, monkeypatch):
     client = copilot_client(tmp_path)
     traced, live = [], []
     monkeypatch.setattr(client, "sending", lambda body, key: traced.append((body, key)))
@@ -230,16 +231,18 @@ def test_copilot_streams_native_import_with_login_only_at_bridge(tmp_path, monke
             if operation == "status":
                 return {"authenticated": True, "login": "fixture-user"}
             assert operation == "call" and body.pop("expected_login") == "fixture-user"
-            assert body.pop("stream") is True and traced == [(body, "events")]
+            assert "stream" not in body and traced == [(body, "events")]
             assert body["events"][-1]["data"]["content"].endswith("hello")
-            kwargs["notify"]({"event": "response.output_text.delta", "data": {"delta": "done"}})
-            return {"model": body["model"], "messages": [{"content": "done"}], "usage": {"inputTokens": 8},
+            kwargs["notify"]({"event": "progress"})
+            assert live == [("progress", {})]
+            return {"model": body["model"], "messages": [{"content": "do"}, {"content": "ne"}],
+                    "usage": {"inputTokens": 8},
                     "_provider_context_tokens": 99, "_provider_context_window": 50000}
 
     client.provider.bridge = Bridge()
     assert client.submit("hello") == ("replied", "done")
-    assert ("response.output_text.delta", {"delta": "done"}) in live
-    assert live[-1][0] == "response.completed"
+    assert live == [("progress", {}), ("response.output_text.delta", {"delta": "done"}),
+                    ("response.output_item.done", {}), ("response.completed", {})]
     assert client.meta["input_tokens"] == 8 and client.meta["last_context_tokens"] == 99
     assert client.cfg["context_window"] == 50000
 
@@ -287,3 +290,35 @@ def test_copilot_stream_window_uses_configured_cap_after_restart(tmp_path, monke
         assert resumed.cfg["context_window"] == cap
     assert resumed.meta["copilot_window"] == dict(model="test", limit=400000)
     assert (root / "config.json").read_bytes() == initial
+
+
+@pytest.mark.parametrize("blocked,status", [("policy", "error"), ("filter", "stopped_refusal"), ("cancel", None)])
+def test_copilot_blocked_reply_releases_only_progress(tmp_path, blocked, status):
+    client = copilot_client(tmp_path)
+    live = []
+    client.stream_listener = lambda kind, data: live.append((kind, data))
+
+    class Bridge:
+        def request(self, operation, body=None, **kwargs):
+            if operation == "status":
+                return {"authenticated": True, "login": "fixture-user"}
+            # Even an older bridge sending text events cannot publish them to the UI before approval.
+            for kind in ("response.output_text.delta", "response.reasoning_summary_text.delta"):
+                kwargs["notify"]({"event": kind, "data": {"delta": "blocked fixture"}})
+            if blocked == "cancel":
+                client.cancel()
+                kwargs["check"]()
+            if blocked == "policy":
+                raise copilot.CopilotError("Managed settings changed.", 403)
+            return {"model": body["model"], "messages": [{"content": "blocked fixture"}],
+                    "usage": {"contentFilterTriggered": True}}
+
+    client.provider.bridge = Bridge()
+    if blocked == "cancel":
+        with pytest.raises(Cancelled):
+            client.submit("hello")
+    else:
+        assert client.submit("hello")[0] == status
+    assert live and all(event == ("progress", {}) for event in live)
+    assert "blocked fixture" not in str(client.items)
+    assert "blocked fixture" not in (client.log_dir / "journal.jsonl").read_text()

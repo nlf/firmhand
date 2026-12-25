@@ -73,7 +73,6 @@ class Turn:
         self.window: int | None = None
         self.context: int | None = None
         self.error: CopilotError | None = None
-        self.reasoning = False
         self.active = False
         self.complete = False
 
@@ -97,14 +96,9 @@ class Turn:
                 self.done.set()
         if not self.active and kind != "session.error":
             return
-        if kind == "assistant.message_delta":
-            self.emit({"event": "response.output_text.delta", "data": {"delta": data.get("deltaContent", "")}})
-        elif kind == "assistant.reasoning_delta":
-            if not self.reasoning:
-                self.emit({"event": "response.reasoning_summary_part.added", "data": {}})
-                self.reasoning = True
-            self.emit({"event": "response.reasoning_summary_text.delta",
-                       "data": {"delta": data.get("deltaContent", "")}})
+        if kind in ("assistant.message_delta", "assistant.reasoning_delta"):
+            # The final managed-policy check can still reject this turn. Never put provisional text on the pipe.
+            self.emit({"event": "progress"})
         elif kind == "assistant.message":
             self.messages.append(data)
         elif kind == "assistant.usage":
@@ -164,10 +158,6 @@ class Turn:
         output = {"role": "assistant", "content": "".join(m.get("content") or "" for m in self.messages)}
         if calls:
             output["tool_calls"] = calls
-        if self.reasoning:
-            self.emit({"event": "response.reasoning_summary_part.done", "data": {}})
-        self.emit({"event": "response.output_item.done", "data": {}})
-        self.emit({"event": "response.completed", "data": {}})
         cut = finish in ("length", "max_tokens")
         return {"output": output, "usage": usage, "model": model, "status": "incomplete" if cut else "completed",
                 "incomplete_details": {"reason": "max_output_tokens"} if cut else None, **extra}
@@ -196,9 +186,7 @@ def options() -> dict:
 async def call(client: Any, sdk: Any, request: dict, emit: Callable[[dict], Any]) -> dict:
     from copilot.tools import Tool
     native = "events" in request
-    # Terminal requests only need liveness before the final policy check, even with the same SDK history.
-    progress_only = native and request.get("stream") is not True
-    turn = Turn((lambda _: emit({"event": "progress"})) if progress_only else emit)
+    turn = Turn(emit)
     params = options()
     params.update(model=request["model"], system_message={"mode": "replace", "content": request["prompt"]},
                   tools={"definitions": [Tool(name=t["name"], description=t["description"],

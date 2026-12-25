@@ -83,12 +83,12 @@ continuations are disabled. Managed-policy fetching remains enabled. This first 
 organization/device-managed settings or unresolved policy rather than bypassing required approvals or sandboxing.
 Images must use inline data URLs, not remote URLs or paths.
 
-The terminal and headless mlld agent convert the editable Responses transcript into SDK history events. The bridge
-reports progress while waiting, then returns message chunks and usage after the policy checks. mlld joins the text
-and de-duplicates tool requests by ID. The legacy Python clients use Chat Completions messages and can receive
-streaming text and reasoning summaries. Both paths preserve visible conversation and tool history, not provider-private
-opaque reasoning state. The SDK's request serializer still belongs to the official runtime; this is not a promise of
-byte-identical requests across different backends.
+The mlld agent converts the editable transcript into SDK history events. All clients receive only progress while
+Copilot is working. After the final managed-policy check, mlld validates the message chunks, joins the answer and
+de-duplicates tool requests by ID. Web, desktop and ACP show the accepted answer once, not provisional text or
+reasoning. Interrupting the request leaves no partial answer. Visible conversation and tool history are preserved,
+not provider-private opaque reasoning state. The SDK's request serializer still belongs to the official runtime;
+this is not a promise of byte-identical requests across different backends.
 
 Custom `api_base`, gateways, alternative `auth` modes, `request_extra`, and `max_output_tokens` are not supported.
 BYOK/proxy environment overrides are removed from the adapter process rather than silently changing the connection.

@@ -465,8 +465,9 @@ HTTP streams with the same native reducers as the terminal. Each POST runs in a 
 with a secret scoped to the validated endpoint. Only text, provider summaries and block boundaries go to the UI;
 private tool fragments count as activity but are not displayed. Stopping a reply keeps the text already shown.
 A late refusal cannot retract displayed deltas, but discards the response before tool dispatch. The native 5 MiB
-response cap applies. Older interpreters, WebSocket steering, Vertex, Copilot and non-streaming HTTP requests keep
-their previous transports.
+response cap applies. Older interpreters, WebSocket steering, Vertex and non-streaming HTTP requests keep their
+previous transports. Copilot emits progress only until the SDK's final managed-policy check succeeds. The host
+delivers the joined answer once after mlld validates the message chunks; no provisional text enters the UI.
 Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
 context construction, retry pacing and route decision. `stream-retry.mld` selects retries from sanitized failure
 facts. Each retry or recovery references the failed attempt; it cannot restage a turn or run a tool. Request

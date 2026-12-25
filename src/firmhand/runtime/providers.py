@@ -1725,7 +1725,6 @@ class Copilot(Chat):
         if build:
             body, _ = build(kind)
             agent.sending(body, "events")
-            body = {**body, "stream": True}
         else:
             body = {"model": cfg["model"], "prompt": agent.prompt, "items": imagefiles.outgoing(agent, self.name),
                     "tools": agent.tools, "effort": cfg.get("reasoning_effort")}
@@ -1735,29 +1734,26 @@ class Copilot(Chat):
         agent._last_transport = "copilot-sdk"
         agent._resp = self.bridge
 
-        reasoning = False
-
         def notify(message: dict[str, Any]) -> None:
-            nonlocal reasoning
-            if message.get("event") == "response.reasoning_summary_part.added":
-                reasoning = True
             if message.get("event"):
                 agent._response_started = True
-                agent._on_stream(message["event"], message.get("data") or {})
+                agent._on_stream("progress", {})
+
         try:
             result = self.bridge.request("call", body, timeout=response_timeout(agent), notify=notify,
                                          check=agent._check_cancel)
             limit = result.get("_provider_context_window")
             if build:
                 result = agent.sdk_reply(result)
-                if not result.get("refusal"):
-                    if reasoning:
-                        agent._on_stream("response.reasoning_summary_part.done", {})
-                    agent._on_stream("response.output_item.done", {})
-                    agent._on_stream("response.completed", {})
             elif type(limit) is int and limit > 0 and cfg.get("model") == body["model"]:
                 agent.meta["copilot_window"] = {"model": body["model"], "limit": limit}
                 self.apply_window(agent)
+            if not result.get("refusal"):
+                text = result["output"].get("content")
+                if text:
+                    agent._on_stream("response.output_text.delta", {"delta": text})
+                agent._on_stream("response.output_item.done", {})
+                agent._on_stream("response.completed", {})
             return result
         except copilot.CopilotError as exc:
             agent._check_cancel()
