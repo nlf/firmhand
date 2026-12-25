@@ -43,6 +43,7 @@ class Connection:
 
         choice = planner.pure("settings.mld", "resolveModel", input={
             "model": model, "provider": cfg["provider"], "host": urlsplit(cfg["api_base"]).hostname or "",
+            "accounts": cfg.get("accounts"),
             "cache": {"window": window, "efforts": efforts}, "effort": cfg.get("reasoning_effort"),
             "defaults": facts(defaults, "default"), "selected": facts(selected, "selected"),
             "enabled": bool(options), "requested": requested, "saved": saved, "current": current, "defer": defer,
@@ -61,7 +62,7 @@ class Connection:
             except providers.RequestConfigError as exc:
                 raise Stop(str(exc)) from None
         cfg.update(plan, model=model)
-        return choice["priceKeys"]
+        return choice["priceKeys"], choice.get("route")
 
     @classmethod
     def select(cls, store, provider=None, model=None, effort=None, *, binary, resuming=False, current=None,
@@ -76,10 +77,13 @@ class Connection:
             settings = session.read_settings()
             cfg = session.new_config(cwd or Path.cwd(), interactive=False, overrides=overrides, fit_reasoning=False)
             cfg["stream"] = settings.get("stream", True)
+            # A gateway still chooses a default account after its last prefix mapping is removed.
+            if cfg.get("gateway") and cfg.get("accounts") is None:
+                cfg["accounts"] = {}
             if not cfg.get("model") or not cfg.get("api_base"):
                 raise SetupNeeded("Set a model and api_base for this provider in config.json.")
             with contextlib.closing(History(binary, project())) as planner:
-                keys = cls.resolve_model(planner, cfg, cfg["model"], effort, current=current, defer=resuming)
+                keys, route = cls.resolve_model(planner, cfg, cfg["model"], effort, current=current, defer=resuming)
             target = cls(store, cfg)
         except HistoryError as exc:
             raise Stop("Cannot select reasoning effort with mlld serve live.") from exc
@@ -87,7 +91,7 @@ class Connection:
             raise Stop("Invalid provider configuration.") from exc
         if target.plan and not store.has_login():
             raise SetupNeeded("No ChatGPT subscription login. Run `firmhand login`.")
-        target.price_keys = keys
+        target.price_keys, target.route = keys, route
         target.binary = binary
         target.requested = {"model": model, "effort": effort, "defaultModel": cfg["model"]}
         target.explicit_provider = provider
@@ -112,8 +116,8 @@ class Connection:
             self.check()
 
     def same_account(self, other):
-        return (self.plan, self.provider, self.base, self.identity) == (
-            other.plan, other.provider, other.base, other.identity)
+        return (self.plan, self.provider, self.base, self.identity, self.route) == (
+            other.plan, other.provider, other.base, other.identity, other.route)
 
     def overrides(self, binary):
         return {"model": self.cfg["model"], **{k: self.cfg[k] for k in self.parameters if k in self.cfg},
@@ -131,7 +135,8 @@ class Connection:
         if not isinstance(model, str) or not model or not model.isprintable() or any(c.isspace() for c in model):
             raise Stop("Invalid saved model.")
         # A saved choice may select model parameters, never a gateway route or credential.
-        self.price_keys = self.resolve_model(history, self.cfg, model, self.requested["effort"], saved=plan["effort"])
+        self.price_keys, self.route = self.resolve_model(
+            history, self.cfg, model, self.requested["effort"], saved=plan["effort"])
 
     @property
     def options(self):
@@ -149,7 +154,7 @@ class Connection:
         own = self.base == default.api_base.rstrip("/")
         # No implicit billing change when a subscription expires or is signed out.
         self.plan = self.provider == providers.RESPONSES and own and self.mode in ("auto", "chatgpt")
-        self.sdk = self.identity = None
+        self.sdk = self.identity = self.route = None
         if self.plan:
             return
         if self.provider == providers.COPILOT:

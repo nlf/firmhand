@@ -1,4 +1,5 @@
 import json
+import secrets
 import time
 from unittest.mock import Mock
 
@@ -201,12 +202,22 @@ def test_rejected_image_retry_preserves_text_and_tape(launch, tmp_path, monkeypa
     assert "input_image" not in json.dumps(fakes.transcript(directory))
 
 
-@pytest.mark.parametrize("transfer", [False, True])
+@pytest.mark.parametrize("transfer", [False, True, "gateway"])
 @pytest.mark.parametrize("edit_again", [False, True])
 def test_pending_rollback_survives_restart_but_not_transfer(launch, tmp_path, monkeypatch, transfer, edit_again):
     server, store = launch
     monkeypatch.setitem(run.agent.DEFAULT_CONFIG, "max_turns", 1)
     server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
+
+    def configure_gateway(team):
+        home = tmp_path / ".firmhand"
+        home.mkdir(exist_ok=True)
+        gateway = dict(api_base=server.url + "/v1", api_key_env="FIXTURE_KEY", accounts={"gw-": team})
+        (home / "config.json").write_text(json.dumps(dict(gateway=gateway, model="gw-test")))
+
+    if transfer == "gateway":
+        monkeypatch.setenv("FIXTURE_KEY", secrets.token_urlsafe())
+        configure_gateway("old")
 
     def edit(self, args, number):
         self.tool_security = {"secret": True}
@@ -225,7 +236,9 @@ def test_pending_rollback_survives_restart_but_not_transfer(launch, tmp_path, mo
         (directory / "transcript.json").unlink()
     (directory / ".state" / "transcript.last_good.json").unlink(missing_ok=True)
     reject_request(server, monkeypatch, 2, 400, {"message": "bad history"})
-    if transfer:
+    if transfer == "gateway":
+        configure_gateway("new")
+    elif transfer:
         store.load.return_value = {"active": "other"}
     args = ["--resume", directory.name, "-p", "Keep this follow-up."]
     if transfer:

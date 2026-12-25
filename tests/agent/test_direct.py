@@ -268,6 +268,32 @@ def test_standalone_history_and_resume(standalone, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out) == {"turn": 3, "items": fakes.transcript(folder)}
 
 
+def test_gateway_tags_across_launchers(standalone, tmp_path, monkeypatch):
+    _, invoke = standalone
+    with contextlib.closing(fake.FakeChat([])) as api:
+        pin_test_provider(api)
+        model = "gw-gemini-test"
+        keys = {"OPENAI_API_KEY": secrets.token_urlsafe()}
+        monkeypatch.setenv("FIXTURE_KEY", keys["OPENAI_API_KEY"])
+        cfg = dict(provider="openai-chat", api=api, model=model, keys=keys, auth="api_key")
+        sid = invoke({"content": "First"}, accounts={"gw-": "first"}, **cfg)["session"]
+        home = tmp_path / ".firmhand"
+        gateway = dict(api_base=api.url, api_key_env="FIXTURE_KEY", accounts={"gw-": "first", "alt-": "another"})
+        (home / "config.json").write_text(json.dumps(dict(gateway=gateway, model=model)))
+        api.script.append({"content": "Hosted"})
+        args = ["--resume", sid, "-p", "Continue"]
+        assert run.main(args) == 0
+        before = fakes.meta(home / "sessions" / sid), fakes.transcript(home / "sessions" / sid)
+        move = dict(resume=sid, accounts={"gw-": "second"}, **cfg)
+        invoke(reject="--allow-account-change", **move)
+        assert before == (fakes.meta(home / "sessions" / sid), fakes.transcript(home / "sessions" / sid))
+        invoke({"content": "Moved"}, transfer=True, **move)
+        invoke({"content": "Same"}, **move)
+        with pytest.raises(run.Stop, match="--allow-account-change"):
+            run.main(args)
+        assert [r["model"] for r in api.requests] == ["gw/gemini-test@first"] * 2 + ["gw/gemini-test@second"] * 2
+
+
 def test_standalone_hosted_round_trip(standalone, tmp_path):
     server, invoke = standalone
     sid = invoke([fakes.say("First")], model="local")["session"]

@@ -1,3 +1,4 @@
+import { @gatewayKey } from "./gateway.mld"
 import { @catalog, @capabilities } from "./catalog.mld"
 import { @instructions } from "./context.mld"
 
@@ -117,7 +118,8 @@ exe @resolveModel(input) = [
                             @input.requested, @input.saved, @input.current)
   if !@input.defer && @fit.error [ => @fit ]
   let @resolved = @input.defer ? @params : { ...@params, reasoning_effort: @fit.effort }
-  => { priceKeys: @priceKeys(@model, @base), parameters: @resolved }
+  let @route = @gatewayKey(@model, @input.accounts)
+  => { priceKeys: @priceKeys(@model, @base), parameters: @resolved, "route"?: @route }
 ]
 
 

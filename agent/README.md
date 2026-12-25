@@ -215,7 +215,9 @@ Use `--provider`, `--model` and `--effort` with the TUI, `--chat` or `-p`. For e
 
 The editable transcript stays in Responses item format. Checkpoints remember the model and effort, not credentials
 or endpoints. Resume with the same connection (repeat `--provider` if it was an override) to restore those choices.
-Changing provider, endpoint or credential on the CLI requires `--allow-account-change` for that resume only.
+Changing provider, endpoint, gateway account or credential requires `--allow-account-change` for that resume only.
+The gateway check uses the first matching account prefix for the selected model, not the whole account map.
+Older gateway checkpoints need confirmation once because their tags did not include the account.
 The new connection uses its own model defaults unless overridden. A saved session cannot redirect credentials.
 
 ## Implementation
@@ -557,8 +559,8 @@ firmhand --resume SESSION -p "Continue."
 Both launchers share the session lock and verified conversation tape. Only the prepared tool results are
 recorded, not a raw workspace run tape or full output log. A pending batch is saved before dispatch. Resume
 reconstructs interrupted calls without running them again. The current provider configuration, not a destination
-saved in history, controls where the next request goes. Changing provider, endpoint or credential requires
-`--allow-account-change` for that invocation. Plain file invocation without `direct.sh` does not create a
+saved in history, controls where the next request goes. Changing provider, endpoint, gateway account or credential
+requires `--allow-account-change` for that invocation. Plain file invocation without `direct.sh` does not create a
 Firmhand session.
 
 The prompt names the session's editable `transcript.json`. Edits replace the saved prefix, keeping the current

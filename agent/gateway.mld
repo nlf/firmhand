@@ -1,0 +1,27 @@
+>> Use the same prefix for the wire name and the account that may receive this history.
+exe @gatewayRoute(model, accounts) = [
+  if !@accounts.isObject() [ => { wire: @model } ]
+  let @prefix = @accounts.mx.keys.find(@item && @accounts[@item] && @model.startsWith(@item)
+    && @model.length > @item.length)
+  if !@prefix [ => { wire: @model } ]
+  let @gateway = @prefix.replace(/-+$/, "")
+  let @account = @accounts[@prefix]
+  if !@account.isString() [ bail "Gateway accounts must be names" ]
+  => { account: @account, wire: `${@gateway}/${@model.slice(@prefix.length)}@${@account}` }
+]
+
+>> A gateway without a matching prefix uses its default account, not a previously pinned one.
+exe @gatewayKey(model, accounts) = [
+  if !@accounts.isObject() [ => null ]
+  let @route = @gatewayRoute(@model, @accounts)
+  if !@route.account [ => "default" ]
+  => @hash.sha256(@route.account)
+]
+
+>> The base already binds the credential, provider, endpoint and tape key. Only the salted tag is saved.
+exe @gatewayTag(base, route) = [
+  if !@route [ => @base ]
+  => @hash.sha256(`firmhand:gateway:${@base}:${@route}`)
+]
+
+export { @gatewayRoute, @gatewayKey, @gatewayTag }

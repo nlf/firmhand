@@ -85,7 +85,7 @@ else
     mkdir "$tmp/context"
     ( . "$agent/discover.sh" )
 fi
-# Match Connection.identity and Driver.account_tag without placing the key in argv or the live protocol.
+# Match Connection.identity and Driver.base_tag without placing the key in argv or the live protocol.
 quote() { printf '%s' "$1" | sed 's/["\\]/\\&/g'; }
 digest() {
     if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum); else sum=$(shasum -a 256); fi

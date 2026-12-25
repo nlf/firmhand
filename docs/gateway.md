@@ -23,3 +23,9 @@ A gateway prefix such as `gw-` is ignored when looking up built-in prices and co
 LiteLLM's deployment names: `gw-gpt-6-astra` goes out as `gw/gpt-6-astra@team-a`. This keeps the prompt cache on one
 account instead of a random one per request. The session still shows and prices the model under its own name; other
 models are not affected.
+
+When you resume a session, Firmhand checks the account for the selected model, even if the API key and URL are
+unchanged. Switching models on the same account does not require confirmation. Switching accounts or removing a
+matching prefix does. Older gateway sessions need confirmation once because their saved history does not identify
+the gateway account. Check the destination first, then pass `--allow-account-change` with `--resume` to approve
+that transfer. Use `--model` to choose a specific model instead of the default for the new connection.

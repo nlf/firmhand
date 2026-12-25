@@ -1,3 +1,4 @@
+import { @gatewayRoute } from "../gateway.mld"
 import { @display, @event, @readBlock, @progress, @streamResult } from "./sse.mld"
 import { @retryAfter, @transportFailure } from "../retry.mld"
 import { @mlldTool } from "../tools.mld"
@@ -245,12 +246,8 @@ exe @wireItem(entry) = [
 
 >> Only the wire name changes. Pricing and the journal use the configured model.
 exe @deployment(model, accounts) = [
-  if !@accounts.isObject() [ => @model ]
-  let @prefix = @accounts.mx.keys.find(@item && @accounts[@item] && @model.startsWith(@item)
-    && @model.length > @item.length)
-  if !@prefix [ => @model ]
-  let @gateway = @prefix.replace(/-+$/, "")
-  => `${@gateway}/${@model.slice(@prefix.length)}@${@accounts[@prefix]}`
+  let @route = @gatewayRoute(@model, @accounts)
+  => @route.wire
 ]
 
 exe @body(cfg, items) = [

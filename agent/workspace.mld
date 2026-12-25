@@ -2,6 +2,7 @@ import { @save, @read, @image } from @firmhand/session
 import { @openSession } from "./session.mld"
 import { @process } from @mlld/run
 import { @direct, @keyName } from "./bootstrap.mld"
+import { @gatewayKey } from "./gateway.mld"
 import { @drive } from "./loop.mld"
 
 >> The launcher pins the workspace. Model arguments can only narrow the execution timeout.
@@ -13,6 +14,8 @@ const @args = { ...@data.args, model: @data.plan.model, effort: @data.plan.effor
 const @initial = @direct(@args, @data.workspace, @data.prompts, @data.facts)
 const @connection = @initial.host.connection
 if @connection.provider != @data.provider || @connection.base != @data.base [ bail "Standalone connection changed" ]
+const @route = @gatewayKey(@initial.options.model, @initial.options.accounts)
+if @route != @data.plan.route [ bail "Standalone gateway account changed" ]
 const @expected = @connection.directKey ? @keyName(@connection.provider) : "none"
 if @input.sdk.credential != @expected [ bail "Standalone credential selection changed during launch" ]
 

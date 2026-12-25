@@ -1,5 +1,5 @@
 import { @discovery, @contextFacts } from "./discovery.mld"
-import { @resumePlan } from "./resume.mld"
+import { @resumeRoute } from "./resume.mld"
 
 const @launch = @input.stdin
 const @stage = `${@input.env.MLLD_FIRMHAND_TMP}/context`
@@ -46,18 +46,19 @@ const @meta = @isResume ? <@metaPath> : null
 if @isResume && (!@restored.turn || @restored.turn != @meta.turn || !@meta.session_id.match(/^[0-9a-f]{32}$/)) [
   bail "Session metadata and the last completed turn disagree"
 ]
-const @account = @input.env.MLLD_FIRMHAND_ACCOUNT
-if !@account.match(/^[0-9a-f]{64}$/) [ bail "Missing provider identity" ]
-const @transfer = @isResume && @restored.account_tag != @account
-if @transfer && @launch.args.allowAccountChange != true [
-  bail "Provider, endpoint or credential changed. Use --allow-account-change to send this context."
-]
+const @base = @input.env.MLLD_FIRMHAND_ACCOUNT
+if !@base.match(/^[0-9a-f]{64}$/) [ bail "Missing provider identity" ]
 const @choice = { model: @launch.args.model, effort: @launch.args.effort, defaultModel: @launch.model }
-const @plan = @resumePlan(@restored.selection, {}, @choice, @transfer, @restored.replace_pending,
-                          @restored.rollback != null)
+const @destination = { base: @base, previous: @restored.account_tag, accounts: @launch.accounts, fresh: !@isResume }
+const @plan = @resumeRoute(@restored.selection, {}, @choice, @restored.replace_pending,
+                           @restored.rollback != null, @destination)
+const @transfer = @plan.transfer
+if @transfer && @launch.args.allowAccountChange != true [
+  bail "Provider, endpoint, gateway account or credential changed. Use --allow-account-change to send this context."
+]
 const @facts = @isResume ? null : @contextFacts(@stage)
-const @data = { ...@launch, facts: @facts, account: @account, restored: @restored, meta: @meta,
-                plan: @plan, directory: @directory, transfer: @transfer }
+const @data = { ...@launch, accounts: null, facts: @facts, account: @plan.account, restored: @restored,
+                meta: @meta, plan: @plan, directory: @directory, transfer: @transfer }
 const @binding = { workspace: @launch.workspace, author: "model", maxTimeoutMs: 86400000 }
 const @modules = { "@firmhand/session": { save: ["packet"], read: [], image: ["mode", "source", "limit"] } }
 const @params = { filepath: `${@root}/workspace.mld`, payload: @data, workspaceRun: @binding,

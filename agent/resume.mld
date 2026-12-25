@@ -1,3 +1,4 @@
+import { @gatewayKey, @gatewayTag } from "./gateway.mld"
 import { @transition } from "./settings.mld"
 import { @editTransition } from "./edits.mld"
 import { @portable } from "./transcript.mld"
@@ -10,9 +11,23 @@ exe @resumePlan(selection, current, requested, transfer, unfinished, saved) = [
   => { ...@target, edit: @editTransition("resume", {}, @facts) }
 ]
 
+>> A changed default need not change the destination of a saved model. A transfer, however, resets
+>> the model to the connection default unless the person explicitly selected one.
+exe @resumeRoute(selection, current, requested, unfinished, saved, destination) = [
+  let @prior = @resumePlan(@selection, @current, @requested, false, @unfinished, @saved)
+  let @route = @gatewayKey(@prior.model, @destination.accounts)
+  let @tag = @gatewayTag(@destination.base, @route)
+  if @destination.fresh || @destination.previous == @tag [
+    => { ...@prior, account: @tag, route: @route, transfer: false }
+  ]
+  let @next = @resumePlan(@selection, @current, @requested, true, @unfinished, @saved)
+  let @key = @gatewayKey(@next.model, @destination.accounts)
+  => { ...@next, account: @gatewayTag(@destination.base, @key), route: @key, transfer: true }
+]
+
 >> Run after any between-turn edit. Never supply a transferred session's unapproved fallback.
 exe @convertContext(items, fallback) = [
   => { items: @portable(@items), fallback: @fallback == null ? null : @portable(@fallback) }
 ]
 
-export { @resumePlan, @convertContext }
+export { @resumeRoute, @resumePlan, @convertContext }

@@ -135,6 +135,7 @@ class Driver:
         self.link = self.target if self.target and not self.target.plan else None
         self.store = self.target.store if self.target else store
         self.allow_account_change = allow_account_change
+        self.bound_tag = None
         self.next_prompt = None
         self.resume_prompt = None
         self.resume_screen = None
@@ -191,7 +192,7 @@ class Driver:
             self.host.meta["copilot_window"] = sample
             self.show_session(self.host.meta["turn"])
 
-    def account_tag(self, history):
+    def base_tag(self, history):
         # Native forks keep the tape key. Unrelated sessions should not carry a shared account identifier.
         if self.link:
             return agent.sha(f"firmhand:provider:{history.session}:{self.account}".encode())
@@ -228,26 +229,31 @@ class Driver:
                                            on_verified=progress.verified if progress else None)
             if progress:
                 progress.reconstructed()
-            transfer = restored.get("account_tag") != self.account_tag(self.history)
-            if not self.allow_account_change and transfer:
-                reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
-                          "The previous ChatGPT account is unknown")
-                if self.link:
-                    reason = "The provider, endpoint or credential differs from the previous turn"
-                raise Stop(f"{reason}. Use --allow-account-change to send this context to the active account.")
             if restored["turn"] != meta.get("turn"):
                 raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
             cfg = self.host.cfg
             saved = restored.get("rollback")
             plan = self.history.pure(
-                "resume.mld", "resumePlan", selection=restored.get("selection"),
+                "resume.mld", "resumeRoute", selection=restored.get("selection"),
+                destination=dict(base=self.base_tag(self.history), previous=restored.get("account_tag"),
+                                 accounts=self.link.cfg.get("accounts") if self.link else None),
                 current={"model": cfg["model"], "effort": cfg.get("reasoning_effort")},
-                requested=self.target.requested if self.target else None, transfer=transfer,
+                requested=self.target.requested if self.target else None,
                 unfinished=restored["replace_pending"], saved=saved is not None,
             )
+            transfer = plan["transfer"]
+            if not self.allow_account_change and transfer:
+                reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
+                          "The previous ChatGPT account is unknown")
+                if self.link:
+                    reason = "The provider, endpoint, gateway account or credential differs from the previous turn"
+                raise Stop(f"{reason}. Use --allow-account-change to send this context to the active account.")
+            self.bound_tag = plan["account"]
             edit = self.history.validate_edit("resume", plan["edit"])
             if self.target:
                 self.target.restore(self.history, plan)
+                if self.target.route != plan["route"]:
+                    raise Stop("Gateway account changed during resume.")
                 self.apply_model()
             self.history.withheld.update(restored["withheld"])
             recovery = restored.get("recovery")
@@ -453,7 +459,7 @@ class Driver:
         if batch["disposition"] == "refused":
             self.host.trace.note(self.host._req, **entry)
             self.host.log(f"classifier refusal on {self.host.cfg['model']}: stopped")
-            self.history.record_opening(batch, self.host.items, self.account_tag(self.history))
+            self.history.record_opening(batch, self.host.items, self.bound_tag)
             raise Stop("the model's safety classifier declined this turn; nothing from that response was kept or run")
         if self.diagnostic:
             self.host.observe("diagnostic", **batch["events"])
@@ -471,7 +477,7 @@ class Driver:
         if batch["pending"]:
             # A killed launcher cannot run its interrupt handler. Persist usage and identity before any side effects.
             prefix = self.host.items if self.replace_pending else None
-            self.history.record_opening(batch, prefix, self.account_tag(self.history))
+            self.history.record_opening(batch, prefix, self.bound_tag)
             self.host.save_meta()
 
     def refresh(self, batch, charge):
@@ -502,7 +508,7 @@ class Driver:
                 "status": status_facts(self.host, bool(self.link and self.link.sdk))}
 
     def accept(self, batch, plan):
-        self.history.finish_turn(batch=batch, plan=plan, account=self.account_tag(self.history), fallback=self.rollback)
+        self.history.finish_turn(batch=batch, plan=plan, account=self.bound_tag, fallback=self.rollback)
         self.host.items.extend(plan["notes"])
         self.apply_edit(plan["edit"], plan["notes"])
         self.host.notes = []
@@ -845,6 +851,11 @@ class Driver:
         status = "error"
         try:
             with conversation(self.host.cfg["mlld_bin"], self.host.h) as self.history:
+                if self.bound_tag is None:
+                    self.bound_tag = self.base_tag(self.history)
+                    if self.link and self.link.route:
+                        self.bound_tag = self.history.pure("gateway.mld", "gatewayTag", base=self.bound_tag,
+                                                          route=self.link.route)
                 if self.link and self.link.sdk and self.host.meta.get("copilot_window"):
                     self.apply_window(self.host.meta["copilot_window"])
                 self.history.withheld.update(self.withheld)
