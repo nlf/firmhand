@@ -121,6 +121,7 @@ def test_stream_checkpoints_each_steered_response_before_reading_the_next(tmp_pa
     srv = FakeResponsesWS([{"output": [say("First")], "hold": True, "continue": [say("Second")]}])
     try:
         root, client = streaming_client(tmp_path, srv)
+        monkeypatch.setattr(client.provider, "body", lambda *_: pytest.fail("legacy WebSocket body"))
         monkeypatch.setattr(client, "account", lambda *_: pytest.fail("Python billed a response"))
         checkpoints = []
 

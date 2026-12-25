@@ -237,10 +237,11 @@ exe @digest(reply) = [
 ]
 
 >> Keep provider IDs in the editable transcript, but never replay them on stateless Responses calls.
-exe @wireItem(entry) = [
+exe @wireItem(entry, native) = [
   let @strip = ["message", "reasoning", "function_call"]
   if !@strip.includes(@entry.type) [ => @entry ]
-  let @keys = @entry.mx.keys.filter(@item != "id" && @item != "vendor")
+  >> Only the normalized transcript uses vendor as an internal envelope.
+  let @keys = @entry.mx.keys.filter(@item != "id" && (@native || @item != "vendor"))
   => @keys.reduce({ ...@acc, [@item]: @entry[@item] }, {})
 ]
 
@@ -251,7 +252,7 @@ exe @deployment(model, accounts) = [
 ]
 
 exe @body(cfg, items) = [
-  let @inputItems = for @it in @items if @replayable(@it) => @wireItem(@it)
+  let @inputItems = for @it in @items if @replayable(@it) => @wireItem(@it, @cfg.provider_history)
   let @tier = @cfg.service_tier != null ? { service_tier: @cfg.service_tier } : {}
   => {
     model: @deployment(@cfg.model, @cfg.accounts),

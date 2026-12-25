@@ -329,7 +329,8 @@ class Responses:
 
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
         cfg = agent.cfg
-        body = self.body(agent, kind == "chatgpt")
+        build = getattr(agent, "provider_request", None)
+        body = build(kind) if build else self.body(agent, kind == "chatgpt")
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"

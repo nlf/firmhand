@@ -9,7 +9,7 @@ import shutil
 import ssl
 import time
 
-from firmhand.runtime import agent, auth, mlldlive, progress, providers
+from firmhand.runtime import agent, auth, imagefiles, mlldlive, progress, providers
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
@@ -67,7 +67,7 @@ class StreamingClient(agent.StreamHost):
                     result = {"tokens": self.token_counts(usage)}
                 except Exception as exc:  # SDK failures may include the original request; only pass the status.
                     result = {"status": getattr(exc, "status_code", None)}
-                with self.edit_planner() as planner:
+                with self.private_planner() as planner:
                     return planner.pure("keepalive.mld", "cacheReceipt", **facts, result=result)
 
             try:
@@ -105,7 +105,7 @@ class StreamingClient(agent.StreamHost):
         return current
 
     def transfer_context(self):
-        with self.edit_planner() as edits:
+        with self.private_planner() as edits:
             plan = edits.pure("resume.mld", "resumePlan", selection=None, current={}, requested=None,
                               transfer=True, unfinished=False, saved=self.edited_pending)
         if plan["edit"]["rollback"] != "clear":
@@ -183,13 +183,34 @@ class StreamingClient(agent.StreamHost):
             self.save_transcript()
 
     @contextlib.contextmanager
-    def edit_planner(self):
+    def private_planner(self):
         # The streaming interpreter may be waiting for this very callback. Use a private no-effects
         # planner over the same pinned modules, and never send the fallback through the exchange.
         pin = pinned_project(AGENT_DIR) if project() == AGENT_DIR else contextlib.nullcontext()
         with pin, contextlib.closing(History(interpreter(), project())) as edits:
             edits.withheld = self.withheld
             yield edits
+
+    def provider_request(self, kind):
+        # Only wire options and the visible history go to the no-effects planner, never the credential or rollback.
+        cfg = self.cfg
+        limit = cfg.get("max_output_tokens")
+        options = dict(model=cfg["model"], accounts=cfg.get("accounts"), user=self.user, prompt=self.prompt,
+                       session=self.meta["session_id"], provider=None if kind == "chatgpt" else self.provider.name,
+                       provider_history=True, stream=bool(cfg.get("stream", True)),
+                       prompt_cache_key=bool(cfg.get("prompt_cache_key", True)), service_tier=cfg.get("service_tier"),
+                       reasoning_effort=cfg.get("reasoning_effort") or "medium",
+                       reasoning_summary=cfg.get("reasoning_summary") or None,
+                       parallel_tool_calls=bool(cfg.get("parallel_tool_calls", True)),
+                       max_output_tokens=int(limit) if limit and kind != "chatgpt" else None)
+        items = imagefiles.outgoing(self, self.provider.name)
+        with self.private_planner() as planner:
+            planner.on_wait = lambda *_: self._check_cancel()
+            body = planner.pure("providers/openai.mld", "body", cfg=options, items=items)
+        self._check_cancel()
+        if not isinstance(body, dict) or body.get("model") != providers.deployment(cfg["model"], cfg.get("accounts")):
+            raise HistoryError("Invalid provider request destination")
+        return body
 
     def context_prefix(self, matches, recorded, occurrence):
         def rows(items):
@@ -198,7 +219,7 @@ class StreamingClient(agent.StreamHost):
         if self.edited_pending and self.rollback is None:
             raise HistoryError("Missing streaming transcript fallback")
         fallback = rows(self.rollback) if self.rollback is not None else None
-        with self.edit_planner() as edits:
+        with self.private_planner() as edits:
             plan = edits.pure("edits.mld", "cutContext", working=rows(self.items), fallback=fallback,
                               recorded=recorded, occurrence=occurrence, offline=bool(self.offline_notice))
         if plan is None:
@@ -224,7 +245,7 @@ class StreamingClient(agent.StreamHost):
         def pair(items, text):
             if not items:
                 return 0
-            with self.edit_planner() as edits:
+            with self.private_planner() as edits:
                 before = len(items)
                 count = edits.pair_calls(items, text, self.provider.name)
                 if self.edited_pending and self.rollback is not None:
@@ -236,7 +257,7 @@ class StreamingClient(agent.StreamHost):
 
     def load_transcript_if_edited(self, when="before the call", *, raw=None):
         def merge(before, items, tail, tokens, when):
-            with self.edit_planner() as edits:
+            with self.private_planner() as edits:
                 fallback = self.edited_pending and self.rollback is not None
                 state = dict(edited=self.edited_pending, pending=False, fallback=fallback)
                 edited, plan = edits.merge_edit(before, items, tail, tokens, when, state=state, transfer=False)
