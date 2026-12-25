@@ -65,12 +65,13 @@ exe @chatOptions(cfg, items) = [
   let @fill = @requires || @slug.match(/^(deepseek-(reasoner|r\d|v[4-9])|kimi-k[2-9]|glm-)/)
   let @also = @host.match(/(minimax\.(io|cn)|minimaxi\.com|aliyuncs\.com|qwencloud\.com)$/)
   let @interleaved = @slug.match(/^(deepseek-(v3\.2|flash)|minimax-m[2-9]|qwen[3-9]|qwq)/)
+  let @details = @items.some(@cfg.provider_history ? @item.reasoning_details : @item.vendor.reasoning_details)
   let @flag = @cfg.send_reasoning
   let @send = match [
     @cfg.provider == "copilot" => true
     @flag == true || @flag == "on" || @flag == "true" || @flag == "always" => true
     @flag == false || @flag == "off" || @flag == "false" || @flag == "never" => false
-    * => @router || @fill || @also || @interleaved || @items.some(@item.vendor.reasoning_details)
+    * => @router || @fill || @also || @interleaved || @details
   ]
   let @key = @slug.match(/^(o[134]|gpt-[56])/) ? "max_completion_tokens" : "max_tokens"
   let @limit = @cfg.max_output_tokens ? { [@key]: @cfg.max_output_tokens } : {}

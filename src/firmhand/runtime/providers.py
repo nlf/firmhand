@@ -1076,14 +1076,15 @@ class Chat:
         if "openrouter.ai" in (urllib.parse.urlparse(str(agent.cfg["api_base"])).hostname or "").lower():
             headers["x-session-id"] = str(uuid.UUID(agent.meta["session_id"]))
         url = str(agent.cfg["api_base"]).rstrip("/") + "/chat/completions"
-        body = self.body(agent)
+        build = getattr(agent, "provider_request", None)
+        body = build(kind) if build else self.body(agent)
         agent.sending(body, "messages")
         try:
             out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent))
         except HTTPStatusError as exc:
             if exc.status == 400 and "stream_options" in exc.body and body.get("stream_options"):
                 agent._no_stream_options = True
-                body = self.body(agent)
+                body = build(kind) if build else self.body(agent)
                 agent.sending(body, "messages")
                 out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent))
             else:

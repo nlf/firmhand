@@ -73,10 +73,81 @@ exe @chatMessages(items, opt) = [
   => @items.reduce(@add(@acc, @item, @opt, @mapping), [])
 ]
 
+>> Streaming clients edit Chat messages directly, including extension fields signed by the gateway.
+>> A round trip through the normalized transcript would lose those fields and merge adjacent turns.
+exe @imageUrl(block) = [
+  if @block.type == "image" [
+    let @src = @block.source
+    if @src.type == "url" [ => { url: @src.url, detail: @block.detail } ]
+    let @types = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+    if @src.type != "base64" || !@types.includes(@src.media_type) || !@src.data.isString() || !@src.data [ => {} ]
+    => { url: `data:${@src.media_type};base64,${@src.data}`, detail: @block.detail }
+  ]
+  >> Edited content can wrap an entire image block inside another image_url.
+  let @resolved = loop(endless) [
+    let @current = @input ?? { url: @block.image_url, detail: @block.detail }
+    let @raw = @current.url
+    if !@raw.isObject() => done @current
+    let @url = @raw.url.isString() && @raw.url ? @raw.url : @raw.image_url
+    continue { url: @url, detail: @raw.detail ?? @current.detail }
+  ]
+  => @resolved
+]
+
+exe @nativePart(block) = [
+  if !@block.isObject() [ => @block ]
+  let @mark = @pick(@block, ["cache_control"])
+  if ["input_text", "output_text"].includes(@block.type) && @block.text.isString() [
+    => { type: "text", text: @block.text, ...@mark }
+  ]
+  if !["image_url", "input_image", "image"].includes(@block.type) [ => @block ]
+  if @block.type == "image_url" && @block.image_url.url.isString() && @block.image_url.url [ => @block ]
+  let @image = @imageUrl(@block)
+  if !@image.url.isString() || !@image.url [
+    => { type: "text", text: "[harness] image not sent: missing or invalid image URL or source.", ...@mark }
+  ]
+  let @level = ["auto", "low", "high"].includes(@image.detail) ? @image.detail : null
+  => { type: "image_url", image_url: { url: @image.url, "detail"?: @level }, ...@mark }
+]
+
+exe @nativeMessage(it, opt, mapping) = [
+  let @msg = @it.content.isArray() ? { ...@it, content: @it.content.map(@nativePart(@item)) } : @it
+  if @msg.role == "tool" [
+    if @opt.mistral [ => { ...@msg, tool_call_id: @mapping[@msg.tool_call_id] } ]
+    => { ...@msg, content: @messageText(@msg.content ?? []) }
+  ]
+  if @msg.role != "assistant" [ => @msg ]
+  let @fields = ["reasoning", "reasoning_content", "reasoning_details"]
+  let @thinking = @opt.send && @fields.some(@msg[@item])
+  if !@msg.content && !@msg.tool_calls && !@thinking [ => null ]
+  let @base = @opt.send ? @msg : @pick(@msg, @msg.mx.keys.filter(!@fields.includes(@item)))
+  let @fill = @opt.fill && @msg.tool_calls && !@msg.mx.keys.includes("reasoning_content")
+  let @calls = @opt.mistral && @msg.tool_calls ? @msg.tool_calls.map({ ...@item, id: @mapping[@item.id] }) : null
+  => { ...@base, content: @msg.content ?? "", "tool_calls"?: @calls,
+    "reasoning_content"?: @fill ? (@msg.reasoning ?? "") : null }
+]
+
+exe @nativeMessages(items, opt) = [
+  let @links = for @it in @items => match @it.role [
+    "assistant" => (@it.tool_calls ?? []).map(@item.id)
+    "tool" => ([@it.tool_call_id])
+    * => ([])
+  ]
+  let @mapping = @opt.mistral ? @links.flat().reduce(@ids(@acc, @item), {}) : {}
+  let @rows = @items.map(@nativeMessage(@item, @opt, @mapping)).filter(@item != null)
+  if !@opt.mistral [ => @rows ]
+  let @separated = for @row in @rows [
+    let @i = @mx.for.index - 1
+    let @gap = @i >= 0 && @row.role == "user" && @rows[@i].role == "tool"
+    => @gap ? [{ role: "assistant", content: "Done." }, @row] : [@row]
+  ]
+  => @separated.flat()
+]
+
 exe @chatBody(cfg, items) = [
   let @fields = @chatExtra(@cfg.request_extra)
   let @opt = @chatOptions(@cfg, @items)
-  let @history = @chatMessages(@items, @opt)
+  let @history = @cfg.provider_history ? @nativeMessages(@items, @opt) : @chatMessages(@items, @opt)
   let @messages = [{ role: "system", content: @cfg.prompt }, ...@history]
   let @wire = for @msg in @messages [
     let @edge = @mx.for.index == 0 || @mx.for.index == @messages.length - 1

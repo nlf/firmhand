@@ -8,6 +8,7 @@ import os
 import shutil
 import ssl
 import time
+from urllib.parse import urlsplit
 
 from firmhand.runtime import agent, auth, imagefiles, mlldlive, progress, providers
 
@@ -195,7 +196,8 @@ class StreamingClient(agent.StreamHost):
         # Only wire options and the visible history go to the no-effects planner, never the credential or rollback.
         cfg = self.cfg
         limit = cfg.get("max_output_tokens")
-        options = dict(model=cfg["model"], accounts=cfg.get("accounts"), user=self.user, prompt=self.prompt,
+        options = dict(model=str(cfg.get("model") or ""), accounts=cfg.get("accounts"), user=self.user,
+                       prompt=self.prompt,
                        session=self.meta["session_id"], provider=None if kind == "chatgpt" else self.provider.name,
                        provider_history=True, stream=bool(cfg.get("stream", True)),
                        prompt_cache_key=bool(cfg.get("prompt_cache_key", True)), service_tier=cfg.get("service_tier"),
@@ -203,10 +205,17 @@ class StreamingClient(agent.StreamHost):
                        reasoning_summary=cfg.get("reasoning_summary") or None,
                        parallel_tool_calls=bool(cfg.get("parallel_tool_calls", True)),
                        max_output_tokens=int(limit) if limit and kind != "chatgpt" else None)
+        module, function = "providers/openai.mld", "body"
+        if self.provider.name == providers.CHAT:
+            module, function = "providers/chat.mld", "chatBody"
+            providers.validate_chat_extra(cfg.get("request_extra"))
+            options.update(hostname=urlsplit(cfg["api_base"]).hostname or "", effort=cfg.get("reasoning_effort"),
+                           request_extra=cfg.get("request_extra"), send_reasoning=cfg.get("send_reasoning", "auto"),
+                           no_options=getattr(self, "_no_stream_options", False))
         items = imagefiles.outgoing(self, self.provider.name)
         with self.private_planner() as planner:
             planner.on_wait = lambda *_: self._check_cancel()
-            body = planner.pure("providers/openai.mld", "body", cfg=options, items=items)
+            body = planner.pure(module, function, cfg=options, items=items)
         self._check_cancel()
         if not isinstance(body, dict) or body.get("model") != providers.deployment(cfg["model"], cfg.get("accounts")):
             raise HistoryError("Invalid provider request destination")
