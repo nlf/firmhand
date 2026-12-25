@@ -86,12 +86,70 @@ exe @cache(messages) = [
   => @wire
 ]
 
+>> A dropped stream can leave an unsigned thinking block in the editable Messages history.
+exe @sendable(block) = match @block.type [
+  "thinking" => @block.signature
+  "redacted_thinking" => @block.data
+  "text" => @block.text
+  * => true
+]
+
+exe @resultsOnly(msg) = [
+  => @msg.role == "user" && @msg.content.isArray() && !@msg.content.some(@item.type != "tool_result")
+]
+
+exe @joinResults(messages, msg) = [
+  let @end = @messages.length - 1
+  let @last = @messages[@end]
+  if @end >= 0 && @resultsOnly(@msg) && @resultsOnly(@last) [
+    let @joined = { ...@last, content: [...@last.content, ...@msg.content] }
+    => [...@messages.slice(0, @end), @joined]
+  ]
+  => [...@messages, @msg]
+]
+
+exe @nativeMessages(items, system) = [
+  let @clean = for @row in @items [
+    let @parts = @row.content
+    => @parts.isArray() ? { ...@row, content: @parts.filter(@sendable(@item)) } : @row
+  ]
+  let @rows = @clean.filter(@item.content).reduce(@joinResults(@acc, @item), [])
+  let @messages = for @msg in @rows [
+    let @next = @mx.for.index + 1
+    let @allowed = @system && (@next == @rows.length || @rows[@next].role == "assistant")
+    => @msg.role == "system" && !@allowed ? { ...@msg, role: "user" } : @msg
+  ]
+  => @messages
+]
+
+>> The trace stores unmarked items and indices. Prior request ends can move after an edit;
+>> step back over signatures and reserve the last message for the automatic breakpoint.
+exe @nativePoints(messages, ends) = [
+  let @used = @messages.map(@item.content).flat().filter(@item.isObject() && @item.mx.keys.includes("cache_control"))
+  if @used.length >= 3 || !@ends [ => [] ]
+  let @eligible = for @msg in @messages [
+    let @parts = @msg.content
+    let @last = @parts.isArray() ? @parts.slice(-1)[0] : null
+    let @signed = @last.type == "thinking" || @last.type == "redacted_thinking"
+    let @ok = @last.isObject() && !@signed && !@last.mx.keys.includes("cache_control")
+    let @current = @mx.for.index
+    let @role = @msg.role == "user" || @msg.role == "assistant"
+    => @role && @ok && @current < @messages.length - 1 ? @current : null
+  ]
+  let @recent = @eligible.filter(@item != null).reverse()
+  let @targets = for @end in @ends => @recent.find(@item < @end)
+  => @recent.filter(@targets.includes(@item)).slice(0, 3 - @used.length).reverse()
+]
+
 exe @anthropicBody(cfg, items) = [
   let @name = @cfg.model.toLowerCase().replace(/^.*?claude-/, "claude-")
   let @old = @name.match(/^claude-(3|haiku-4-5|sonnet-4-[05]|opus-4-[015])/)
   let @new = @name.match(/^claude-(opus|sonnet|haiku|fable)-([6-9]|\d{2,})/)
   let @system = @new || @name.match(/^claude-(opus-5|opus-4-8|sonnet-5-5|haiku-5-5|fable-5|mythos)/)
-  let @messages = @items.reduce(@append(@acc, @item, @system), [])
+  let @messages = match [
+    @cfg.provider_history => @nativeMessages(@items, @system)
+    * => @cache(@items.reduce(@append(@acc, @item, @system), []))
+  ]
   let @tool = @mlldTool(@cfg.user)
   let @schema = {
     name: @tool.name, description: @tool.description, input_schema: @tool.parameters, eager_input_streaming: true
@@ -103,13 +161,20 @@ exe @anthropicBody(cfg, items) = [
     @effort == "off" || @effort == "none" => { thinking: { type: "disabled" } }
     * => { thinking: @style, output_config: { effort: @effort } }
   ]
+  let @stream = @cfg.provider_history ? {} : { stream: @cfg.stream ?? true }
   let @choice = @cfg.parallel_tool_calls ? null : { type: "auto", disable_parallel_tool_use: true }
   => {
-    model: @deployment(@cfg.model, @cfg.accounts), system: @cfg.prompt, messages: @cache(@messages),
+    model: @deployment(@cfg.model, @cfg.accounts), system: @cfg.prompt, messages: @messages,
     tools: @cfg.auxiliary ? [] : [@schema],
-    cache_control: { type: "ephemeral" }, "tool_choice"?: @choice, stream: @cfg.stream ?? true,
+    cache_control: { type: "ephemeral" }, "tool_choice"?: @choice,
+    ...@stream,
     max_tokens: @cfg.max_output_tokens ? @cfg.max_output_tokens : (@old ? 64000 : 128000), ...@thinking
   }
+]
+
+exe @streamRequest(cfg, items) = [
+  let @params = @anthropicBody(@cfg, @items)
+  => { body: @params, points: @nativePoints(@params.messages, @cfg.request_ends) }
 ]
 
 exe @outputItem(block) = [
@@ -261,4 +326,4 @@ exe @assembleAnthropic(body, diagnostic = false) = [
   => @readAnthropic(null, @blocks, @diagnostic, false)
 ]
 
-export { @partialUse, @assembleAnthropic, @anthropicBody, @readAnthropic }
+export { @streamRequest, @partialUse, @assembleAnthropic, @anthropicBody, @readAnthropic }

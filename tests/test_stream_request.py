@@ -3,10 +3,11 @@ import copy
 
 import pytest
 
-from fake_providers import FakeChat
+from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
 from fakes import FakeResponses, call, make_session, say
 from firmhand.host.history import History, HistoryError
 from firmhand.host.stream import StreamingClient
+from firmhand.runtime.calltrace import mark_cache_points
 
 
 def responses(tmp_path, url):
@@ -32,7 +33,7 @@ def test_responses_request_matches_stateless_replay_without_mutation(tmp_path, p
     client.cfg.update(prompt_cache_key=not plan, reasoning_effort=None)
     before = copy.deepcopy(client.items)
     expected = client.provider.body(client, plan)
-    request = client.provider_request("chatgpt" if plan else "none")
+    request, _ = client.provider_request("chatgpt" if plan else "none")
     assert request == expected
     assert request["model"] == "gw/test@team-a"
     assert request["stream"] is plan
@@ -94,7 +95,7 @@ def test_chat_request_preserves_native_parts_and_provider_fields(tmp_path, hostn
                                      {"type": "image_url"}]},
     ]
     before = copy.deepcopy(client.items)
-    assert client.provider_request("none") == client.provider.body(client)
+    assert client.provider_request("none") == (client.provider.body(client), None)
     assert client.items == before
 
 
@@ -112,5 +113,63 @@ def test_chat_rebuilds_in_mlld_after_gateway_rejects_options(tmp_path, monkeypat
         assert first == dict(retry, stream_options={"include_usage": True})
         assert "stream_options" not in retry and retry["temperature"] == 0.25
         assert type(retry["max_completion_tokens"]) is int
+    finally:
+        srv.close()
+
+
+def anthropic_history(client):
+    result = client.provider.tool_result
+    client.items = [
+        {"role": "user", "content": [text("intro")]},
+        {"role": "system", "content": "note"},
+        {"role": "assistant", "content": [thinking("unsigned", ""), text(""), {"type": "redacted_thinking"}]},
+        {"role": "assistant", "content": [thinking("signed", "opaque")]},
+        {"role": "assistant", "content": [tool_use("mlld", 1), tool_use("mlld", 2)]},
+        result("toolu_mlld_1", "one"), result("toolu_mlld_2", "two"),
+        {"role": "system", "content": "must demote"},
+        {"role": "user", "content": [text("tail")]},
+    ]
+    client.request_ends = [3, 4, 7]
+
+
+@pytest.mark.parametrize("model,effort", [("claude-3", "low"), ("gw-claude-opus-5", "high"), ("claude-opus-6", "off")])
+@pytest.mark.parametrize("marked", [False, True])
+def test_anthropic_native_history_and_cache_points(tmp_path, model, effort, marked):
+    root = make_session(tmp_path, "https://example.invalid", provider="anthropic", auth="none", model=model,
+                        accounts={"gw-": "team-a"}, reasoning_summary=True, reasoning_effort=effort,
+                        parallel_tool_calls=False)
+    client = StreamingClient(root)
+    client.start()
+    anthropic_history(client)
+    if marked:
+        client.items[0]["content"][0]["cache_control"] = {"type": "ephemeral"}
+    before = copy.deepcopy(client.items)
+    expected = client.provider.params(client)
+    points = client.provider.cache_points(client.request_ends, expected["messages"])
+    assert client.provider_request("none") == (expected, points)
+    assert client.items == before
+
+
+def test_anthropic_traced_breakpoints_match_wire(tmp_path, monkeypatch):
+    srv = FakeAnthropic([[text("done")]])
+    try:
+        monkeypatch.setenv("FH_ANTHROPIC_KEY", "fake")
+        root = make_session(tmp_path, srv.url, provider="anthropic", api_key_env="FH_ANTHROPIC_KEY",
+                            model="claude-opus-5", max_output_tokens=700)
+        client = StreamingClient(root)
+        client.start()
+        client.before_submit()
+        anthropic_history(client)
+        expected = client.provider.params(client)
+        points = client.provider.cache_points(client.request_ends, expected["messages"])
+        for name in ["params", "cache_points"]:
+            monkeypatch.setattr(client.provider, name, lambda *_: pytest.fail("legacy Anthropic builder"))
+        traced = []
+        monkeypatch.setattr(client, "sending", lambda *args: traced.append(args))
+        assert client.run_turn() == ("replied", "done")
+        assert traced == [(expected, "messages", points)] and points == [0, 3, 4]
+        wire = dict(expected, messages=mark_cache_points(expected["messages"], points), stream=True)
+        assert srv.requests == [wire]
+        assert type(srv.requests[0]["max_tokens"]) is int
     finally:
         srv.close()

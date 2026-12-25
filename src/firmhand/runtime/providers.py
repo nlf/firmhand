@@ -330,7 +330,7 @@ class Responses:
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
         cfg = agent.cfg
         build = getattr(agent, "provider_request", None)
-        body = build(kind) if build else self.body(agent, kind == "chatgpt")
+        body = build(kind)[0] if build else self.body(agent, kind == "chatgpt")
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -1077,14 +1077,14 @@ class Chat:
             headers["x-session-id"] = str(uuid.UUID(agent.meta["session_id"]))
         url = str(agent.cfg["api_base"]).rstrip("/") + "/chat/completions"
         build = getattr(agent, "provider_request", None)
-        body = build(kind) if build else self.body(agent)
+        body = build(kind)[0] if build else self.body(agent)
         agent.sending(body, "messages")
         try:
             out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent))
         except HTTPStatusError as exc:
             if exc.status == 400 and "stream_options" in exc.body and body.get("stream_options"):
                 agent._no_stream_options = True
-                body = build(kind) if build else self.body(agent)
+                body = build(kind)[0] if build else self.body(agent)
                 agent.sending(body, "messages")
                 out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent))
             else:
@@ -1548,8 +1548,12 @@ class Anthropic:
             env = key_env(agent.cfg, self)
             need = f"set {env}" if env else 'name the variable that holds the key for this address ("api_key_env")'
             raise HTTPStatusError(401, json.dumps({"error": {"type": "authentication_error", "message": need}}))
-        params = self.params(agent)
-        points = self.cache_points(agent.request_ends, params["messages"])
+        build = getattr(agent, "provider_request", None)
+        if build:
+            params, points = build(kind)
+        else:
+            params = self.params(agent)
+            points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
         wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
         started = time.monotonic()  # generation time counts against the cache lifetime

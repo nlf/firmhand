@@ -197,14 +197,15 @@ class StreamingClient(agent.StreamHost):
         cfg = self.cfg
         limit = cfg.get("max_output_tokens")
         options = dict(model=str(cfg.get("model") or ""), accounts=cfg.get("accounts"), user=self.user,
-                       prompt=self.prompt,
-                       session=self.meta["session_id"], provider=None if kind == "chatgpt" else self.provider.name,
+                       prompt=self.prompt, session=self.meta["session_id"],
+                       provider=None if kind == "chatgpt" else self.provider.name,
                        provider_history=True, stream=bool(cfg.get("stream", True)),
                        prompt_cache_key=bool(cfg.get("prompt_cache_key", True)), service_tier=cfg.get("service_tier"),
                        reasoning_effort=cfg.get("reasoning_effort") or "medium",
                        reasoning_summary=cfg.get("reasoning_summary") or None,
                        parallel_tool_calls=bool(cfg.get("parallel_tool_calls", True)),
                        max_output_tokens=int(limit) if limit and kind != "chatgpt" else None)
+        items = imagefiles.outgoing(self, self.provider.name)
         module, function = "providers/openai.mld", "body"
         if self.provider.name == providers.CHAT:
             module, function = "providers/chat.mld", "chatBody"
@@ -212,14 +213,20 @@ class StreamingClient(agent.StreamHost):
             options.update(hostname=urlsplit(cfg["api_base"]).hostname or "", effort=cfg.get("reasoning_effort"),
                            request_extra=cfg.get("request_extra"), send_reasoning=cfg.get("send_reasoning", "auto"),
                            no_options=getattr(self, "_no_stream_options", False))
-        items = imagefiles.outgoing(self, self.provider.name)
+        elif self.provider.name == providers.ANTHROPIC:
+            module, function = "providers/anthropic.mld", "streamRequest"
+            options.update(request_ends=self.request_ends)
+            items = self.provider.materialize_images(items, cfg.get("workdir") or "/app")
         with self.private_planner() as planner:
             planner.on_wait = lambda *_: self._check_cancel()
             body = planner.pure(module, function, cfg=options, items=items)
         self._check_cancel()
+        points = None
+        if self.provider.name == providers.ANTHROPIC:
+            points, body = body["points"], body["body"]
         if not isinstance(body, dict) or body.get("model") != providers.deployment(cfg["model"], cfg.get("accounts")):
             raise HistoryError("Invalid provider request destination")
-        return body
+        return body, points
 
     def context_prefix(self, matches, recorded, occurrence):
         def rows(items):
