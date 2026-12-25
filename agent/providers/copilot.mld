@@ -11,6 +11,7 @@ exe @attachment(url) = [
 ]
 
 exe @toolRequest(call) = [
+  if !@call.id.isString() || !@call.function.name.isString() [ => null ]
   let @raw = @call.function.arguments ?? ""
   if !@raw.isString() [ => null ]
   let @source = @raw.length ? @raw : "{}"
@@ -21,22 +22,26 @@ exe @toolRequest(call) = [
 
 exe @events(message, index) = [
   let @content = @message.content ?? ""
+  if !@content.isString() && !@content.isArray() [ => null ]
+  let @parts = @content.isArray() ? @content : []
+  if @parts.some(@item.type != "text" && @item.type != "image_url") [ => null ]
+  let @images = @parts.filter(@item.type == "image_url").map(@attachment(@item.image_url.url))
+  if @images.includes(null) [ => null ]
+  let @text = @content.isArray() ? @parts.filter(@item.type == "text").map(@item.text ?? "").join("") : @content
   if @message.role == "user" [
-    let @parts = @content.isArray() ? @content : []
-    if @parts.some(@item.type != "text" && @item.type != "image_url") [ => null ]
-    let @images = @parts.filter(@item.type == "image_url").map(@attachment(@item.image_url.url))
-    if @images.includes(null) [ => null ]
-    let @text = @content.isArray() ? @parts.filter(@item.type == "text").map(@item.text ?? "").join("") : @content
     => [{ type: "user.message", data: { content: @text, attachments: @images } }]
   ]
   if @message.role == "tool" [
-    let @data = { toolCallId: @message.tool_call_id, success: true, result: { content: @content } }
+    if !@message.tool_call_id.isString() [ => null ]
+    let @data = { toolCallId: @message.tool_call_id, success: true, result: { content: @text } }
     => [{ type: "tool.execution_complete", data: @data }]
   ]
   if @message.role != "assistant" [ => null ]
-  let @calls = for @call in (@message.tool_calls ?? []) => @toolRequest(@call)
+  let @requests = @message.tool_calls ?? []
+  if !@requests.isArray() [ => null ]
+  let @calls = for @call in @requests => @toolRequest(@call)
   if @calls.includes(null) [ => null ]
-  let @data = { messageId: `firmhand-${@index}`, content: @content, toolRequests: @calls }
+  let @data = { messageId: `firmhand-${@index}`, content: @text, toolRequests: @calls }
   let @starts = for @call in @calls [
     let @tool = { toolCallId: @call.toolCallId, toolName: @call.name, arguments: @call.arguments }
     => { type: "tool.execution_start", data: @tool }
@@ -46,7 +51,7 @@ exe @events(message, index) = [
 
 >> Use the message index, not the event index: one assistant message can start several tools.
 exe @sdkBody(cfg, items) = [
-  let @messages = @chatMessages(@items, { send: true })
+  let @messages = @cfg.provider_history ? @items : @chatMessages(@items, { send: true })
   let @groups = for @message in @messages => @events(@message, @mx.for.index)
   if @groups.includes(null) [ => null ]
   => {
@@ -65,7 +70,20 @@ exe @sdkWindow(model, configured, sample) = [
   => @cap > 0 && @cap < @sample.limit ? @cap : @sample.limit
 ]
 
-exe @sdkReply(result) = [
+>> Idle can interrupt a message, including after an apparently complete tool request.
+exe @validChunk(message, previous) = [
+  let @count = @message.chunkCount ?? 1
+  let @index = @message.chunkIndex ?? 0
+  if !@measurement(@count) || !@index.isNumber() || @index >= @count [ => false ]
+  let @prior = @previous.chunkIndex ?? 0
+  if !@prior.isNumber() [ => false ]
+  let @next = @prior + 1
+  let @total = @previous.chunkCount ?? 1
+  if @next == @total [ => @index == 0 ]
+  => @count == @total && @index == @next
+]
+
+exe @decode(result, chat) = [
   if @result.http [ => @failure({}, @result.http, null) ]
   let @u = @result.usage
   let @usage = {
@@ -85,10 +103,11 @@ exe @sdkReply(result) = [
     => { status: "interrupted" }
   ]
   if @messages.some(@item.toolRequests != null && !@item.toolRequests.isArray()) [ => { status: "interrupted" } ]
-  >> A session can go idle before the final chunk arrives. Never dispatch calls from a partial message.
-  let @last = @messages.at(-1)
-  let @count = @last.chunkCount ?? 1
-  if @count > @messages.length || (@last.chunkIndex ?? 0) + 1 < @count [ => { status: "interrupted" } ]
+  let @valid = for @m in @messages [
+    let @i = @mx.for.index
+    => @validChunk(@m, @i ? @messages.at(@i - 1) : {})
+  ]
+  if @valid.includes(false) || !@validChunk({}, @messages.at(-1)) [ => { status: "interrupted" } ]
   let @requests = @messages.map(@item.toolRequests ?? []).flat()
   let @cut = @u.finishReason == "length" || @u.finishReason == "max_tokens"
   if @cut && @requests.length [ => { status: "interrupted" } ]
@@ -103,9 +122,13 @@ exe @sdkReply(result) = [
     => { id: @id, type: "function", function: { name: @call.name, arguments: @args } }
   ]
   let @text = @messages.map(@item.content ?? "").join("")
-  let @output = @chatOutput({ content: @text, tool_calls: @calls })
+  let @message = { role: "assistant", content: @text, "tool_calls"?: @calls.length ? @calls : null }
+  let @output = @chat ? @message : @chatOutput(@message)
   if !@cut [ => { ...@base, output: @output } ]
   => { ...@base, output: @output, status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }
 ]
 
-export { @sdkBody, @sdkReply, @sdkWindow }
+exe @sdkReply(result) = @decode(@result, false)
+exe @sdkStreamReply(result) = @decode(@result, true)
+
+export { @sdkBody, @sdkReply, @sdkStreamReply, @sdkWindow }

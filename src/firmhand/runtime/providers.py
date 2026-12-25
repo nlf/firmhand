@@ -1721,15 +1721,26 @@ class Copilot(Chat):
                                   "modes, request_extra and max_output_tokens are not supported.")
         if self.bridge is None:
             self.bridge = copilot.Bridge()
-        body = {"model": cfg["model"], "prompt": agent.prompt, "items": imagefiles.outgoing(agent, self.name),
-                "tools": agent.tools, "effort": cfg.get("reasoning_effort")}
-        agent.sending(body, "items")
+        build = getattr(agent, "provider_request", None)
+        if build:
+            body, _ = build(kind)
+            agent.sending(body, "events")
+            body = {**body, "stream": True}
+        else:
+            body = {"model": cfg["model"], "prompt": agent.prompt, "items": imagefiles.outgoing(agent, self.name),
+                    "tools": agent.tools, "effort": cfg.get("reasoning_effort")}
+            agent.sending(body, "items")
         if getattr(self, "expected_login", None):
             body = {**body, "expected_login": self.expected_login}
         agent._last_transport = "copilot-sdk"
         agent._resp = self.bridge
 
+        reasoning = False
+
         def notify(message: dict[str, Any]) -> None:
+            nonlocal reasoning
+            if message.get("event") == "response.reasoning_summary_part.added":
+                reasoning = True
             if message.get("event"):
                 agent._response_started = True
                 agent._on_stream(message["event"], message.get("data") or {})
@@ -1737,6 +1748,13 @@ class Copilot(Chat):
             result = self.bridge.request("call", body, timeout=response_timeout(agent), notify=notify,
                                          check=agent._check_cancel)
             limit = result.get("_provider_context_window")
+            if build:
+                result = agent.sdk_reply(result)
+                if not result.get("refusal"):
+                    if reasoning:
+                        agent._on_stream("response.reasoning_summary_part.done", {})
+                    agent._on_stream("response.output_item.done", {})
+                    agent._on_stream("response.completed", {})
             if type(limit) is int and limit > 0 and cfg.get("model") == body["model"]:
                 agent.meta["copilot_window"] = {"model": body["model"], "limit": limit}
                 self.apply_window(agent)

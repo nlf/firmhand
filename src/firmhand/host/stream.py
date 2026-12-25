@@ -217,6 +217,10 @@ class StreamingClient(agent.StreamHost):
             module, function = "providers/anthropic.mld", "streamRequest"
             options.update(request_ends=self.request_ends)
             items = self.provider.materialize_images(items, cfg.get("workdir") or "/app")
+        elif self.provider.name == providers.COPILOT:
+            module, function = "providers/copilot.mld", "sdkBody"
+            options = dict(model=cfg["model"], prompt=self.prompt, user=self.user, provider_history=True,
+                           effort=cfg.get("reasoning_effort"))
         with self.private_planner() as planner:
             planner.on_wait = lambda *_: self._check_cancel()
             body = planner.pure(module, function, cfg=options, items=items)
@@ -224,9 +228,28 @@ class StreamingClient(agent.StreamHost):
         points = None
         if self.provider.name == providers.ANTHROPIC:
             points, body = body["points"], body["body"]
-        if not isinstance(body, dict) or body.get("model") != providers.deployment(cfg["model"], cfg.get("accounts")):
+        model = cfg["model"]
+        if self.provider.name == providers.COPILOT:
+            if body is None:
+                raise providers.HTTPStatusError(400, "Invalid Copilot transcript; check tool calls and inline images.")
+        else:
+            model = providers.deployment(model, cfg.get("accounts"))
+        if not isinstance(body, dict) or body.get("model") != model:
             raise HistoryError("Invalid provider request destination")
         return body, points
+
+    def sdk_reply(self, result):
+        with self.private_planner() as planner:
+            planner.on_wait = lambda *_: self._check_cancel()
+            reply = planner.pure("providers/copilot.mld", "sdkStreamReply", result=result)
+        self._check_cancel()
+        if reply.get("status") == "interrupted":
+            raise providers.StreamInterrupted("Copilot ended before a complete reply")
+        if reply.get("status") not in ("completed", "incomplete"):
+            raise providers.HTTPStatusError(400, "Copilot ended the request without an assistant response.")
+        if "context" in reply:
+            reply["_provider_context_tokens"] = int(reply.pop("context"))
+        return reply
 
     def context_prefix(self, matches, recorded, occurrence):
         def rows(items):

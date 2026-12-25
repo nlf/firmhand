@@ -196,8 +196,9 @@ def options() -> dict:
 async def call(client: Any, sdk: Any, request: dict, emit: Callable[[dict], Any]) -> dict:
     from copilot.tools import Tool
     native = "events" in request
-    # The mlld client needs liveness notifications, not unfiltered stream deltas before the final policy check.
-    turn = Turn((lambda _: emit({"event": "progress"})) if native else emit)
+    # Terminal requests only need liveness before the final policy check, even with the same SDK history.
+    progress_only = native and request.get("stream") is not True
+    turn = Turn((lambda _: emit({"event": "progress"})) if progress_only else emit)
     params = options()
     params.update(model=request["model"], system_message={"mode": "replace", "content": request["prompt"]},
                   tools={"definitions": [Tool(name=t["name"], description=t["description"],

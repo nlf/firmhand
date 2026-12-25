@@ -201,7 +201,7 @@ class Wire:
 @pytest.mark.parametrize("error_at", ["send", "policy"])
 @pytest.mark.parametrize("terminal_error", [None, "max_tool_turns", "service"])
 @pytest.mark.parametrize("supports_reasoning", [None, False, True])
-@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("native", [False, True, "stream"])
 def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, supports_reasoning,
                                                                terminal_error, error_at, native):
     monkeypatch.setitem(sys.modules, "copilot.tools", NS(Tool=Wire))
@@ -249,6 +249,8 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
                    "tools": [{"name": "bash", "description": "unchanged description",
                               "parameters": {"type": "object"}}]}
         if native:
+            if native == "stream":
+                request["stream"] = True
             request.pop("items")
             request["events"] = [{"type": "user.message", "data": {"content": "hello", "attachments": []}}]
             monkeypatch.setattr(copilot_bridge, "history", Mock(side_effect=AssertionError("Python converted history")))
@@ -268,7 +270,10 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
                 assert result["output"]["tool_calls"][0]["id"] == "c"
         if native:
             assert imported == [{"events": request["events"]}]
-            assert emitted and all(msg == {"event": "progress"} for msg in emitted)
+            if native == "stream":
+                assert {"event": "response.reasoning_summary_text.delta", "data": {"delta": "private"}} in emitted
+            else:
+                assert emitted and all(msg == {"event": "progress"} for msg in emitted)
         params = created[0]
         assert params.get("inference") == ({"reasoning_effort": "low"} if supports_reasoning else None)
         assert params["system_message"] == {"mode": "replace", "content": request["prompt"]}

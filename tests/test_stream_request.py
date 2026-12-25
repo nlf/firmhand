@@ -5,6 +5,8 @@ import pytest
 
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
 from fakes import FakeResponses, call, make_session, say
+from firmhand import copilot_bridge
+from firmhand.runtime import providers
 from firmhand.host.history import History, HistoryError
 from firmhand.host.stream import StreamingClient
 from firmhand.runtime.calltrace import mark_cache_points
@@ -184,3 +186,77 @@ def test_deepseek_retains_empty_reasoning_on_edited_tool_call(tmp_path):
     request, _ = client.provider_request("none")
     assert request["messages"][1]["reasoning_content"] == ""
     assert "reasoning_content" not in client.items[0]
+
+
+def copilot_client(tmp_path):
+    root = make_session(tmp_path, providers.Copilot.api_base, provider="copilot", model="gw-test",
+                        reasoning_effort="high", accounts={"gw-": "not-a-deployment"})
+    client = StreamingClient(root)
+    client.start()
+    return client
+
+
+def test_copilot_sdk_import_keeps_message_indexes_and_inline_parts(tmp_path):
+    client = copilot_client(tmp_path)
+    part = {"type": "text", "text": "one"}
+    photo = {"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1hZ2U="}}
+    calls = [{"id": i, "function": {"name": "mlld", "arguments": '{"source":"show 1"}'}} for i in ("a", "b")]
+    client.items = [{"role": "user", "content": [part, photo, part]},
+                    {"role": "assistant", "content": [part], "tool_calls": calls},
+                    *[client.provider.tool_result(i, [part]) for i in ("a", "b")],
+                    {"role": "assistant", "content": "done"}]
+    expected = copilot_bridge.history(client.items)
+    body, points = client.provider_request("copilot")
+    assert points is None
+    assert body == dict(events=expected, prompt=client.prompt, tools=client.tools, model="gw-test", effort="high")
+    for bad in ("https://example.invalid/photo", "file:///image.png", "data:plain"):
+        photo["image_url"]["url"] = bad
+        with pytest.raises(providers.HTTPStatusError):
+            client.provider_request("copilot")
+    client.items.pop(0)
+    calls[0]["function"]["arguments"] = "{"
+    with pytest.raises(providers.HTTPStatusError):
+        client.provider_request("copilot")
+
+
+def test_copilot_streams_native_import_with_login_only_at_bridge(tmp_path, monkeypatch):
+    client = copilot_client(tmp_path)
+    traced, live = [], []
+    monkeypatch.setattr(client, "sending", lambda body, key: traced.append((body, key)))
+    client.stream_listener = lambda kind, data: live.append((kind, data))
+
+    class Bridge:
+        def request(self, operation, body=None, **kwargs):
+            if operation == "status":
+                return {"authenticated": True, "login": "fixture-user"}
+            assert operation == "call" and body.pop("expected_login") == "fixture-user"
+            assert body.pop("stream") is True and traced == [(body, "events")]
+            assert body["events"][-1]["data"]["content"].endswith("hello")
+            kwargs["notify"]({"event": "response.output_text.delta", "data": {"delta": "done"}})
+            return {"model": body["model"], "messages": [{"content": "done"}], "usage": {"inputTokens": 8},
+                    "_provider_context_tokens": 99, "_provider_context_window": 50000}
+
+    client.provider.bridge = Bridge()
+    assert client.submit("hello") == ("replied", "done")
+    assert ("response.output_text.delta", {"delta": "done"}) in live
+    assert live[-1][0] == "response.completed"
+    assert client.meta["input_tokens"] == 8 and client.meta["last_context_tokens"] == 99
+    assert client.cfg["context_window"] == 50000
+
+
+def test_copilot_stream_rejects_missing_chunks_before_dispatch(tmp_path):
+    client = copilot_client(tmp_path)
+    tool = dict(toolCallId="one", name="mlld", arguments={"source": "show 1"})
+    start = dict(chunkIndex=0, chunkCount=2, toolRequests=[tool])
+    end = dict(chunkIndex=1, chunkCount=2, toolRequests=[tool], content="done")
+    for messages in ([start], [end], [end, end], [start, {"content": "done"}]):
+        with pytest.raises(providers.StreamInterrupted):
+            client.sdk_reply(dict(model="gw-test", messages=messages, usage={}))
+    result = dict(model="gw-test", messages=[start, end], usage={})
+    response = client.sdk_reply(result)
+    assert response["output"]["content"] == "done"
+    assert [c["id"] for c in response["output"]["tool_calls"]] == ["one"]
+    with pytest.raises(providers.StreamInterrupted):
+        client.sdk_reply(dict(result, usage={"finishReason": "length"}))
+    refusal = client.sdk_reply(dict(result, usage={"contentFilterTriggered": True}))
+    assert refusal["refusal"] == {"type": "content_filter"} and not refusal["output"]
