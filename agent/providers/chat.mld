@@ -123,8 +123,9 @@ exe @nativeMessage(it, opt, mapping) = [
   let @base = @opt.send ? @msg : @pick(@msg, @msg.mx.keys.filter(!@fields.includes(@item)))
   let @fill = @opt.fill && @msg.tool_calls && !@msg.mx.keys.includes("reasoning_content")
   let @calls = @opt.mistral && @msg.tool_calls ? @msg.tool_calls.map({ ...@item, id: @mapping[@item.id] }) : null
-  => { ...@base, content: @msg.content ?? "", "tool_calls"?: @calls,
-    "reasoning_content"?: @fill ? (@msg.reasoning ?? "") : null }
+  >> Empty reasoning is required on some gateways; an optional key would drop the empty string.
+  let @required = @fill ? { reasoning_content: @msg.reasoning ?? "" } : {}
+  => { ...@base, content: @msg.content ?? "", "tool_calls"?: @calls, ...@required }
 ]
 
 exe @nativeMessages(items, opt) = [

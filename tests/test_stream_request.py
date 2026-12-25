@@ -173,3 +173,14 @@ def test_anthropic_traced_breakpoints_match_wire(tmp_path, monkeypatch):
         assert type(srv.requests[0]["max_tokens"]) is int
     finally:
         srv.close()
+
+
+def test_deepseek_retains_empty_reasoning_on_edited_tool_call(tmp_path):
+    root = make_session(tmp_path, "https://api.deepseek.com", provider="openai-chat", model="deepseek-v4", auth="none")
+    client = StreamingClient(root)
+    client.start()
+    tool = {"id": "one", "type": "function", "function": {"name": "mlld", "arguments": "{}"}}
+    client.items = [{"role": "assistant", "content": None, "tool_calls": [tool]}]
+    request, _ = client.provider_request("none")
+    assert request["messages"][1]["reasoning_content"] == ""
+    assert "reasoning_content" not in client.items[0]
