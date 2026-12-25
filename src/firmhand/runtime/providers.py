@@ -1755,7 +1755,7 @@ class Copilot(Chat):
                         agent._on_stream("response.reasoning_summary_part.done", {})
                     agent._on_stream("response.output_item.done", {})
                     agent._on_stream("response.completed", {})
-            if type(limit) is int and limit > 0 and cfg.get("model") == body["model"]:
+            elif type(limit) is int and limit > 0 and cfg.get("model") == body["model"]:
                 agent.meta["copilot_window"] = {"model": body["model"], "limit": limit}
                 self.apply_window(agent)
             return result

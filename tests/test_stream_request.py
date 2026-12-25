@@ -6,7 +6,7 @@ import pytest
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
 from fakes import FakeResponses, call, make_session, say
 from firmhand import copilot_bridge
-from firmhand.runtime import providers
+from firmhand.runtime import copilot, providers
 from firmhand.host.history import History, HistoryError
 from firmhand.host.stream import StreamingClient
 from firmhand.runtime.calltrace import mark_cache_points
@@ -260,3 +260,30 @@ def test_copilot_stream_rejects_missing_chunks_before_dispatch(tmp_path):
         client.sdk_reply(dict(result, usage={"finishReason": "length"}))
     refusal = client.sdk_reply(dict(result, usage={"contentFilterTriggered": True}))
     assert refusal["refusal"] == {"type": "content_filter"} and not refusal["output"]
+
+
+def test_copilot_stream_window_uses_configured_cap_after_restart(tmp_path, monkeypatch):
+    limits = iter([128000, 272000, 400000, None])
+
+    class Bridge:
+        def request(self, operation, body=None, **kwargs):
+            if operation == "status":
+                return {"authenticated": True, "login": "fixture-user"}
+            return {"model": body["model"], "messages": [{"content": "ok"}], "usage": {},
+                    "_provider_context_window": next(limits)}
+
+    monkeypatch.setattr(copilot, "Bridge", Bridge)
+    monkeypatch.setattr(providers.Copilot, "apply_window", lambda *_: pytest.fail("legacy window planner"))
+    root = make_session(tmp_path, providers.Copilot.api_base, provider="copilot", model="test", context_window=300000)
+    initial = (root / "config.json").read_bytes()
+    first = StreamingClient(root)
+    first.start()
+    assert first.submit("hello")[0] == "replied"
+    assert first.cfg["context_window"] == 128000
+    resumed = StreamingClient(root)
+    assert resumed.start() and resumed.cfg["context_window"] == 128000
+    for cap in (272000, 300000, 300000):
+        assert resumed.submit("again")[0] == "replied"
+        assert resumed.cfg["context_window"] == cap
+    assert resumed.meta["copilot_window"] == dict(model="test", limit=400000)
+    assert (root / "config.json").read_bytes() == initial

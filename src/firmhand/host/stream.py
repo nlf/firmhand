@@ -33,6 +33,7 @@ class StreamingClient(agent.StreamHost):
     def __init__(self, root=agent.H):
         super().__init__(root)
         self.destination = Destination()
+        self.sdk_display = None
         self.cache_plan = None
         self.withheld = set()
         self.rollback = None
@@ -238,10 +239,28 @@ class StreamingClient(agent.StreamHost):
             raise HistoryError("Invalid provider request destination")
         return body, points
 
+    def restore_sdk_window(self):
+        self.sdk_display = None
+        sample = self.meta.get("copilot_window")
+        if isinstance(sample, dict):
+            with self.private_planner() as planner:
+                self.apply_sdk_window(planner, sample)
+
+    def apply_sdk_window(self, planner, sample):
+        plan = planner.pure("providers/copilot.mld", "streamWindow", model=self.cfg["model"],
+                            displayed=self.cfg.get("context_window"), previous=self.sdk_display, sample=sample)
+        if plan is not None:
+            self.sdk_display = plan
+            self.cfg["context_window"] = int(plan["limit"])
+            self.meta["copilot_window"] = sample
+
     def sdk_reply(self, result):
         with self.private_planner() as planner:
             planner.on_wait = lambda *_: self._check_cancel()
             reply = planner.pure("providers/copilot.mld", "sdkStreamReply", result=result)
+            limit = result.get("_provider_context_window")
+            if limit is not None and reply.get("status") in ("completed", "incomplete"):
+                self.apply_sdk_window(planner, dict(model=result.get("model"), limit=limit))
         self._check_cancel()
         if reply.get("status") == "interrupted":
             raise providers.StreamInterrupted("Copilot ended before a complete reply")

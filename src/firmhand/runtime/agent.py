@@ -1048,6 +1048,9 @@ class SessionHost:
         cost = f"${self.meta['cost_usd']:.2f}" if self.meta.get("cost_known", True) else "cost unknown"
         self.log(f"finished: {status} after {self.meta['turn']} turns, {cost}")
 
+    def restore_sdk_window(self) -> None:
+        self.provider.apply_window(self)
+
     def prepare(self) -> None:
         self.state_loaded = True
         previous = getattr(self, "provider", None)
@@ -1055,7 +1058,7 @@ class SessionHost:
             previous.close()
         self.provider = _providers.get(self.cfg.get("provider"))
         if self.provider.name == _providers.COPILOT:
-            self.provider.apply_window(self)
+            self.restore_sdk_window()
         self.load_prompt()
         self.meta["src_hash"] = src_hash(RUNTIME_DIR)   # the code running now is what is on disk
 

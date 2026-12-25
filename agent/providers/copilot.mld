@@ -70,6 +70,15 @@ exe @sdkWindow(model, configured, sample) = [
   => @cap > 0 && @cap < @sample.limit ? @cap : @sample.limit
 ]
 
+>> Streaming clients also display the effective limit in their in-memory settings.
+exe @streamWindow(model, displayed, previous, sample) = [
+  let @applied = @previous.model == @model && @previous.limit == @displayed
+  let @configured = @applied ? @previous.configured : @displayed
+  let @limit = @sdkWindow(@model, @configured, @sample)
+  if @limit == null [ => null ]
+  => { model: @model, limit: @limit, configured: @configured }
+]
+
 >> Idle can interrupt a message, including after an apparently complete tool request.
 exe @validChunk(message, previous) = [
   let @count = @message.chunkCount ?? 1
@@ -131,4 +140,4 @@ exe @decode(result, chat) = [
 exe @sdkReply(result) = @decode(@result, false)
 exe @sdkStreamReply(result) = @decode(@result, true)
 
-export { @sdkBody, @sdkReply, @sdkStreamReply, @sdkWindow }
+export { @sdkBody, @sdkReply, @sdkStreamReply, @sdkWindow, @streamWindow }
