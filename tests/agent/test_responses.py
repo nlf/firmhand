@@ -50,7 +50,8 @@ def test_native_settings_separate_options_from_host_controls(launch, tmp_path, p
     del worker.host.cfg["parallel_tool_calls"], worker.host.cfg["prompt_cache_key"]
     inputs = worker.settings_inputs()
     assert set(inputs["options"]) == {"model", "accounts", "reasoning_effort", "reasoning_summary",
-                                      "service_tier", "pricing_per_token", "request_max_retries",
+                                      "keep_reasoning_items", "service_tier", "pricing_per_token",
+                                      "request_max_retries",
                                       "stream_max_retries", "retry_budget_s", "stream_idle_timeout_ms",
                                       "max_turns", "max_cost_usd", "cache_keepalive_s", "cache_keepalive_max"}
     inputs["options"].update(limit=999, max_turns=999, chat=False, session="replaced", prompt="replaced")
@@ -58,9 +59,11 @@ def test_native_settings_separate_options_from_host_controls(launch, tmp_path, p
     assert "limit" not in cfg and cfg["max_turns"] == 999 and cfg["chat"] is True
     assert cfg["session"] == worker.host.meta["session_id"] and cfg["prompt"] == worker.host.prompt
     assert cfg["parallel_tool_calls"] is True and cfg["prompt_cache_key"] is True
-    inputs["options"].update(parallel_tool_calls=None, prompt_cache_key=None)
+    assert cfg["keep_reasoning_items"] is True
+    inputs["options"].update(parallel_tool_calls=None, prompt_cache_key=None, keep_reasoning_items=False)
     cfg = provider_call("settings", module="./settings.mld", **inputs)
     assert cfg["parallel_tool_calls"] is False and cfg["prompt_cache_key"] is False
+    assert cfg["keep_reasoning_items"] is False
 
 
 @pytest.mark.parametrize("model, override", [

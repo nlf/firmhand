@@ -760,7 +760,7 @@ class SessionHost:
         if details is None and isinstance(output, list):
             for item in output:
                 if item.get("type") == "message" and any(
-                        part.get("type") == "refusal" for part in item.get("content") or []):
+                        isinstance(part, dict) and part.get("type") == "refusal" for part in item.get("content") or []):
                     details = {"type": "refusal"}
                     break
         return details

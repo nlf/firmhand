@@ -181,15 +181,17 @@ exe @pick(entry, keys) = @keys
   .filter(@entry.mx.keys.includes(@item))
   .reduce({ ...@acc, [@item]: @entry[@item] }, {})
 
-exe @transcriptItem(entry) = [
+exe @transcriptItem(entry, native) = [
+  >> The normalized transcript wraps other providers in vendor; a raw Responses reply cannot supply that field.
+  let @extra = @native ? [] : ["vendor"]
   if @entry.type == "reasoning" [
     => @pick(@entry, ["type", "id", "summary", "encrypted_content", "content"])
   ]
   if @entry.type == "function_call" [
-    => @pick(@entry, ["type", "id", "call_id", "name", "arguments", "vendor"])
+    => @pick(@entry, ["type", "id", "call_id", "name", "arguments", ...@extra])
   ]
   if @entry.type == "message" && @entry.role != "user" [
-    let @message = @pick(@entry, ["role", "content", "vendor"])
+    let @message = @pick(@entry, ["role", "content", ...@extra])
     => { type: "message", role: "assistant", id: @entry.id, content: [], ...@message }
   ]
   => @entry
@@ -219,7 +221,7 @@ exe @tokenUsage(usage) = {
   reasoning_tokens: @count(@usage.output_tokens_details.reasoning_tokens)
 }
 
-exe @digest(reply) = [
+exe @digest(reply, native = false) = [
   let @output = @reply.output ?? []
   let @messages = @output.filter(@item.type == "message")
   >> A refusal anywhere vetoes the entire turn, including calls that arrived before it.
@@ -227,10 +229,12 @@ exe @digest(reply) = [
   if @reply.refusal != null || @parts.some(@item.isObject() && @item.type == "refusal") [
     => { refused: true, discarded_blocks: @output.length, calls: [], answer: "" }
   ]
-  let @items = for @it in @output if @replayable(@it) => @transcriptItem(@it)
-  let @calls = for @call in @items if @call.type == "function_call" [
+  let @items = for @it in @output if @replayable(@it) => @transcriptItem(@it, @native)
+  let @calls = for @call in @output if @call.type == "function_call" [
     let @args = @call.arguments ?? ""
-    => { call_id: @call.call_id, name: @call.name, arguments: @args == "" ? "{}" : @args }
+    >> Fallback transports can receive an unfinished call inside a completed response. Never persist its status.
+    let @state = @native ? { status: @call.status } : {}
+    => { call_id: @call.call_id, name: @call.name, arguments: @args == "" ? "{}" : @args, ...@state }
   ]
   let @texts = for @msg in @messages if @msg.role != "user" => @messageText(@msg.content ?? [])
   => { reply: { ...@reply, output: @items }, calls: @calls, answer: @texts.join("") }

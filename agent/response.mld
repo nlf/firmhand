@@ -1,4 +1,4 @@
-import { @digest, @tokenUsage, @pick } from "./providers/openai.mld"
+import { @digest, @tokenUsage, @pick, @messageText } from "./providers/openai.mld"
 import { @assistantEvents, @usageEvent } from "./events.mld"
 import { @account } from "./usage.mld"
 
@@ -19,6 +19,38 @@ exe @retain(output, keep) = [
     => { ...@message, "vendor"?: @vendor }
   ]
   => @items
+]
+
+>> Streaming clients keep editable transcripts in the provider format rather than the normalized tape format.
+exe @streamDigest(provider, output, stop, keep) = [
+  if @provider == "openai-responses" [
+    let @result = @digest({ output: @output }, true)
+    if @result.refused [ bail "Unexpected refusal during replay planning" ]
+    => { items: @retain(@result.reply.output, @keep), calls: @result.calls, answer: @result.answer }
+  ]
+  if @provider == "openai-chat" || @provider == "copilot" [
+    let @raw = @output ? @output : { role: "assistant", content: "" }
+    let @message = @keep ? @raw : @withoutReasoning(@raw)
+    let @tools = @message.tool_calls ?? []
+    let @calls = for @tool in @tools [
+      let @args = @tool.function.arguments ?? ""
+      => { call_id: @tool.id, name: @tool.function.name, arguments: @args == "" ? "{}" : @args }
+    ]
+    => { items: [@message], calls: @calls, answer: @messageText(@message.content ?? []) }
+  ]
+  if @provider != "anthropic" [ bail "Unknown reply format" ]
+  let @content = @output ?? []
+  let @blocks = for @block in @content if @keep || !@thinkingBlock(@block) [
+    => @pick(@block, @block.mx.keys.filter(@block[@item] != null))
+  ]
+  let @cut = @stop == "max_tokens" || @stop == "refusal"
+  let @calls = for @tool in @blocks if @tool.type == "tool_use" [
+    let @args = @tool.input | @pretty
+    => { call_id: @tool.id, name: @tool.name, arguments: @args, invalid: @cut }
+  ]
+  let @items = @blocks.length ? [{ role: "assistant", content: @blocks }] : []
+  let @text = @blocks.filter(@item.type == "text").map(@item.text ?? "").join("")
+  => { items: @items, calls: @calls, answer: @text }
 ]
 
 exe @completion(calls, incomplete, spoken, previous) = [
@@ -73,4 +105,4 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
   => { batch: @batch, calls: @response.calls, blanks: @plan.blanks }
 ]
 
-export { @completion, @responsePlan }
+export { @completion, @responsePlan, @streamDigest }

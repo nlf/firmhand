@@ -582,15 +582,14 @@ class StreamTurn:
         receipt = dict(turn=host.pending_turn, billing=self.billing_facts())
         if self.refused:
             return dict(receipt, refused=True)
-        self.items, self.calls, self.text = host.provider.digest(
-            self.response, bool(host.cfg.get("keep_reasoning_items", True)))
-        calls = [{k: call.get(k) for k in ("name", "call_id", "arguments", "invalid")} for call in self.calls]
-        if host.provider.name == providers.RESPONSES and calls:
-            # Per-item completion is a dispatch fact, not a field in replayable history.
-            items = (it for it in self.response["output"] if it.get("type") == "function_call")
-            for call, item in zip(calls, items, strict=True):
-                call["status"] = item.get("status")
-        return dict(receipt, calls=calls, incomplete=self.response.get("status") == "incomplete",
+        # Keep the answer and replay fields off the live exchange. Only dispatch facts leave this callback.
+        with host.private_planner() as planner:
+            planner.on_wait = lambda *_: host._check_cancel()
+            plan = planner.pure("response.mld", "streamDigest", provider=host.provider.name,
+                                output=self.response.get("output"), stop=self.response.get("stop_reason"),
+                                keep=bool(host.cfg.get("keep_reasoning_items", True)))
+        self.items, self.calls, self.text = plan["items"], plan["calls"], plan["answer"]
+        return dict(receipt, calls=self.calls, incomplete=self.response.get("status") == "incomplete",
                     spoken=bool(self.text.strip()), continuing=bool(self.steers))
 
     def billing_facts(self):

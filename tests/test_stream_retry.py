@@ -1,6 +1,7 @@
 """Live streaming planner with scripted transport attempts, no external connections or real sleeps."""
 import json
 import ssl
+from unittest.mock import Mock
 
 import pytest
 
@@ -87,7 +88,58 @@ def test_stream_bills_responses_in_live_loop(client, tmp_path, monkeypatch, rate
     assert charges(client) == charges(reference)
 
 
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
+@pytest.mark.parametrize("keep", [False, True])
+def test_stream_native_digest_keeps_provider_history_private(client, monkeypatch, provider, keep):
+    args = {"source": "show 1", "timeout_s": 12}
+    call = fakes.call("mlld", 1, **args)
+    key = call["call_id"]
+    if provider == providers.RESPONSES:
+        output = [{"type": "reasoning", "encrypted_content": "opaque", "summary": [], "extra": True},
+                  {"type": "reasoning", "summary": []}, {"type": "message", "role": "user", "content": "steer"},
+                  dict(say("private answer"), vendor="ignored"), dict(call, status="completed", vendor="ignored")]
+    elif provider == providers.ANTHROPIC:
+        output = [{"type": "thinking", "thinking": "private thought", "signature": "opaque"},
+                  {"type": "redacted_thinking", "data": "opaque"},
+                  {"type": "text", "text": "private answer", "citations": None},
+                  {"type": "tool_use", "id": key, "name": "mlld", "input": args}]
+    else:
+        tool = {"id": key, "function": {"name": "mlld", "arguments": call["arguments"]},
+                "extra_content": {"google": {"thought_signature": "required"}}}
+        output = {"role": "assistant", "content": [{"type": "text", "text": "private answer"}],
+                  "reasoning_content": "opaque", "reasoning_details": [{"index": 0}], "reasoning": "opaque",
+                  "tool_calls": [tool]}
+    reply = dict(status="completed", output=output)
+    send = client.provider.send
+    adapter = client.provider = providers.PROVIDERS[provider]()
+    if provider == providers.COPILOT:
+        adapter.bridge = Mock()
+        adapter.bridge.request.return_value = {"authenticated": True, "login": "fixture-user"}
+    client.cfg.update(provider=provider, max_turns=1, keep_reasoning_items=keep)
+    expected, _, text = adapter.digest(reply, keep)
+    monkeypatch.setattr(adapter, "send", send)
+    monkeypatch.setattr(adapter, "digest", lambda *_: pytest.fail("legacy reply digestion"))
+    ran = []
+    client.execute_script = lambda data, k, *a, **kw: ran.append((data["source"], kw["seconds"])) or "ok"
+    client.script = [reply]
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert ran == [("show 1", 12)]
+    saved = fakes.transcript(client.h)
+    assert saved[:len(expected)] == expected
+    assert saved[len(expected)] == adapter.tool_result(key, "ok")
+    assert ("opaque" in str(saved)) is keep
+    assert text not in str(client.actions) and "opaque" not in str(client.actions)
+    assert text in (client.log_dir / "journal.jsonl").read_text()
+
+
 def test_stream_bills_refusal_without_copying_output(client, monkeypatch):
+    pure = stream.History.pure
+
+    def check(self, module, function, **args):
+        assert "discarded" not in str(args)
+        return pure(self, module, function, **args)
+
+    monkeypatch.setattr(stream.History, "pure", check)
     client.cfg.update(pricing_per_token=None)
     client.script = [dict(status="completed", usage=dict(cost_usd=0.625), refusal={"category": "test"},
                           output=[say("discarded text"), fakes.call("mlld", 1, source="discarded source")])]
