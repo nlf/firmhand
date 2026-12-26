@@ -79,6 +79,19 @@ def test_direct_workspace(standalone):
     assert not (run.AGENT_DIR / "result.txt").exists()
 
 
+@pytest.mark.parametrize("keep", [True, False])
+def test_direct_reasoning_retention(standalone, tmp_path, keep):
+    server, invoke = standalone
+    options = {} if keep else {"keep_reasoning_items": False}
+    reply = invoke([fakes.call("mlld", 1, source='show "ok"')], [fakes.say("Done")], **options)
+    assert reply["usage"]["totals"]["reasoning_tokens"] == 40
+    assert any(i.get("type") == "reasoning" for i in server.requests[1]["input"]) is keep
+    folder, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert ("encrypted_content" in (folder / "transcript.json").read_text()) is keep
+    invoke([fakes.say("Resumed")], resume=folder.name, **options)
+    assert sum(i.get("type") == "reasoning" for i in server.requests[-1]["input"]) == (2 if keep else 0)
+
+
 def test_direct_chat_config_rejected_before_session_creation(standalone, tmp_path):
     _, invoke = standalone
     with contextlib.closing(fake.FakeChat([{"content": "unexpected"}])) as api:

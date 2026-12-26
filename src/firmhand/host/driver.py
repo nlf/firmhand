@@ -541,7 +541,8 @@ class Driver:
         # The full session config can contain environment overrides and connection details.
         fields = ("model", "accounts", "cache_keepalive_s", "cache_keepalive_max",
                   "parallel_tool_calls", "prompt_cache_key", "reasoning_effort",
-                  "reasoning_summary", "service_tier", "pricing_per_token", "request_max_retries",
+                  "reasoning_summary", "keep_reasoning_items", "service_tier",
+                  "pricing_per_token", "request_max_retries",
                   "stream_max_retries", "retry_budget_s", "stream_idle_timeout_ms", "max_turns", "max_cost_usd")
         model = str(self.host.cfg["model"])
         catalog = session.models_cache().get("models")

@@ -185,12 +185,14 @@ def test_provider_resume_pins_key_and_destination(launch, tmp_path, monkeypatch)
     assert server.paths == ["/v1/responses"] * 2
 
 
-def test_chat_provider(launch, tmp_path, monkeypatch):
+@pytest.mark.parametrize("keep", [True, False])
+def test_chat_provider(launch, tmp_path, monkeypatch, keep):
     extra = {"extra_content": {"google": {"thought_signature": "sample"}}}
     first = {"reasoning": "Working", "reasoning_details": [{"index": 0, "type": "text", "text": "Thinking"}],
              "tool_calls": [("mlld", {"source": 'show "7"'}, extra), ("mlld", {"source": 'show "8"'})]}
     with contextlib.closing(fake.FakeChat([first, ("json", {"content": "Done!"}), {"content": "Resumed!"}])) as api:
-        configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="gemini-3-pro")
+        configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="gemini-3-pro",
+                      keep_reasoning_items=keep)
         assert run.main() == 0
         assert api.paths == ["/chat/completions"] * 2
         assert api.requests[0]["stream_options"] == {"include_usage": True}
@@ -198,12 +200,16 @@ def test_chat_provider(launch, tmp_path, monkeypatch):
         messages = api.requests[1]["messages"]
         assert [m["role"] for m in messages] == ["system", "user", "assistant", "tool", "tool", "user"]
         assert messages[1]["content"].endswith("Compute a number.\n") and messages[-1]["content"]
-        assert messages[2]["reasoning_content"] == "Working"
-        assert messages[2]["reasoning_details"] == first["reasoning_details"]
+        if keep:
+            assert messages[2]["reasoning_content"] == "Working"
+            assert messages[2]["reasoning_details"] == first["reasoning_details"]
+        else:
+            assert not messages[2].keys() & {"reasoning", "reasoning_content", "reasoning_details"}
         assert messages[2]["tool_calls"][0]["extra_content"] == extra["extra_content"]
         assert [m["tool_call_id"] for m in messages[3:5]] == ["call_0_0", "call_0_1"]
         assert "7" in messages[3]["content"] and "8" in messages[4]["content"]
         directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+        assert ("Working" in (directory / "transcript.json").read_text()) is keep
         meta = fakes.meta(directory)
         assert meta["cached_tokens"] == 1600 and meta["reasoning_tokens"] == 10
         (directory / "transcript.json").unlink()
@@ -365,12 +371,14 @@ def test_chat_effort_parity(provider_call):
             assert actual == run.providers._chat_effort(effort, host, slug), (host, slug, effort)
 
 
-def test_anthropic_provider(launch, tmp_path, monkeypatch):
+@pytest.mark.parametrize("keep", [True, False])
+def test_anthropic_provider(launch, tmp_path, monkeypatch, keep):
     thought = fake.thinking("Consider the file", "sample-signature")
     blocks = [thought, fake.text("Checking"), fake.tool_use("mlld", 1, source='show "hello"'),
               fake.tool_use("mlld", 2, source='show "world"')]
     with contextlib.closing(fake.FakeAnthropic([blocks, [fake.text("Finished.")], [fake.text("Resumed.")]])) as api:
-        configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-opus-4-8")
+        configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-opus-4-8",
+                      keep_reasoning_items=keep)
         assert run.main() == 0
         assert api.paths == ["/v1/messages"] * 2
         assert all(h.get("x-api-key") == os.environ["FIXTURE_KEY"] and "authorization" not in h for h in api.headers)
@@ -381,17 +389,18 @@ def test_anthropic_provider(launch, tmp_path, monkeypatch):
         assert [m["role"] for m in messages] == ["user", "assistant", "user", "system"]
         assert messages[0]["content"][0]["text"].endswith("Compute a number.\n") and messages[-1]["content"]
         assert messages[0]["content"][-1]["cache_control"] == {"type": "ephemeral"}
-        assert messages[1]["content"] == blocks
+        assert messages[1]["content"] == (blocks if keep else blocks[1:])
         assert [b["tool_use_id"] for b in messages[2]["content"]] == [b["id"] for b in blocks[2:]]
         assert "hello" in messages[2]["content"][0]["content"]
         directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+        assert ("sample-signature" in (directory / "transcript.json").read_text()) is keep
         meta = fakes.meta(directory)
         assert meta["input_tokens"] == 2000 and meta["output_tokens"] == 80
         assert meta["cached_tokens"] == 1700 and meta["cache_write_tokens"] == 100
         (directory / "transcript.json").unlink()
         monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Continue"])
         assert run.main() == 0
-        assert api.requests[-1]["messages"][1]["content"] == blocks
+        assert api.requests[-1]["messages"][1]["content"] == (blocks if keep else blocks[1:])
 
 
 @pytest.mark.parametrize("stop", ["cut", "max_tokens", "refusal"])

@@ -48,6 +48,7 @@ exe @settings(options, prices, host) = [
     model: @options.model, accounts: @options.accounts,
     reasoning_effort: @options.reasoning_effort ? @options.reasoning_effort : "medium",
     reasoning_summary: @options.reasoning_summary ?? (@host.tui ? "auto" : null),
+    keep_reasoning_items: @options.keep_reasoning_items ?? true,
     service_tier: @options.service_tier,
     parallel_tool_calls: @flags.parallel_tool_calls ? true : false,
     prompt_cache_key: @flags.prompt_cache_key ? true : false,

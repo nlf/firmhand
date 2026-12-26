@@ -1,6 +1,25 @@
-import { @digest, @tokenUsage } from "./providers/openai.mld"
+import { @digest, @tokenUsage, @pick } from "./providers/openai.mld"
 import { @assistantEvents, @usageEvent } from "./events.mld"
 import { @account } from "./usage.mld"
+
+exe @withoutReasoning(message) = [
+  let @fields = ["reasoning", "reasoning_content", "reasoning_details"]
+  => @pick(@message, @message.mx.keys.filter(!@fields.includes(@item)))
+]
+
+exe @thinkingBlock(block) = [ => @block.type == "thinking" || @block.type == "redacted_thinking" ]
+
+>> Only assistant messages carry Chat reasoning. Tool vendor envelopes can contain required signatures.
+exe @retain(output, keep) = [
+  if @keep != false [ => @output ]
+  let @items = for @it in @output if @it.type != "reasoning" && !@thinkingBlock(@it.vendor.anthropic) [
+    if @it.type != "message" || @it.role != "assistant" || !@it.vendor [ => @it ]
+    let @vendor = @withoutReasoning(@it.vendor)
+    let @message = @pick(@it, @it.mx.keys.filter(@item != "vendor"))
+    => { ...@message, "vendor"?: @vendor }
+  ]
+  => @items
+]
 
 exe @completion(calls, incomplete, spoken, previous) = [
   let @unfinished = @calls.length > 0 || @incomplete
@@ -40,7 +59,7 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
   ]
   >> An empty completion must not add its reasoning to the next request, or discard new user input.
   let @output = @response.reply.output
-  let @kept = @empty ? @output.filter(@item.role == "user") : @output
+  let @kept = @empty ? @output.filter(@item.role == "user") : @retain(@output, @cfg.keep_reasoning_items)
   let @entry = @spoken ? { kind: "assistant", text: @response.answer } : null
   let @comment = @disposition == "commentary" ? @response.answer : null
   let @usage = @usageEvent(@accounting.usage.totals, @accounting.balance)
